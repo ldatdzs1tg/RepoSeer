@@ -1,7 +1,9 @@
 """Local JSON API. Frontend assets and filesystem paths are never served here."""
 
 import json
+import socket
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -117,6 +119,25 @@ def make_server(jobs: AnalysisJobs, port: int = 8765,
             self.send_header('X-Content-Type-Options', 'nosniff')
             self.end_headers()
             self.wfile.write(content)
+            if self.command == 'POST' and not getattr(self, '_body_consumed', False):
+                # Closing with unread request bytes can reset the connection on
+                # Windows before the client receives its rejection response.
+                self.wfile.flush()
+                self.close_connection = True
+                try:
+                    self.connection.shutdown(socket.SHUT_WR)
+                    deadline, remaining = time.monotonic() + 0.25, 65536
+                    while remaining > 0:
+                        timeout = deadline - time.monotonic()
+                        if timeout <= 0:
+                            break
+                        self.connection.settimeout(timeout)
+                        chunk = self.rfile.read1(min(8192, remaining))
+                        if not chunk:
+                            break
+                        remaining -= len(chunk)
+                except OSError:
+                    pass
 
         def do_OPTIONS(self):
             if self.headers.get('Origin') != allowed_origin:
@@ -155,7 +176,9 @@ def make_server(jobs: AnalysisJobs, port: int = 8765,
                 if not 0 < length <= 16384:
                     self.respond(413, {'error': 'body_limit_16KiB'})
                     return
-                submission = Submission.model_validate_json(self.rfile.read(length))
+                body = self.rfile.read(length)
+                self._body_consumed = True
+                submission = Submission.model_validate_json(body)
                 result = jobs.submit(submission)
             except (ValueError, ValidationError):
                 self.respond(422, {'error': 'invalid_submission'})

@@ -1,6 +1,7 @@
 """T-028 HTTP boundary: real orchestrator, mock contract, isolation and failures."""
 
 import json
+import socket
 import threading
 import time
 from contextlib import contextmanager
@@ -112,6 +113,40 @@ def test_http_methods_origins_body_limit_and_routes_are_constrained():
         assert client.options('/api/analyses', headers={'Origin': 'https://other.invalid'}).status_code == 403
         assert client.post('/api/analyses', json={'source': 'mock', 'scenario': 'core'},
                            headers={'Origin': 'https://other.invalid'}).status_code == 403
+        assert not jobs.jobs
+
+
+@pytest.mark.parametrize(('path', 'content', 'headers', 'status'), [
+    ('/api/analyses', '{}', {}, 415),
+    ('/unknown', '{}', {'Content-Type': 'application/json'}, 404),
+    ('/api/analyses', '{}', {'Origin': 'https://other.invalid'}, 403),
+    ('/api/analyses', 'x' * 16385, {'Content-Type': 'application/json'}, 413),
+    ('/api/analyses', 'x' * 65536, {'Content-Type': 'application/json'}, 413),
+], ids=['media-type', 'route', 'origin', 'body-16k-plus-one', 'body-64k'])
+def test_rejected_post_delivers_response_with_unread_body(path, content, headers, status):
+    with running_api() as (client, jobs):
+        for _ in range(20):
+            response = client.post(path, content=content, headers=headers)
+            assert response.status_code == status
+            assert response.json()['error']
+        assert not jobs.jobs
+
+
+def test_oversize_request_is_rejected_before_client_finishes_uploading():
+    with running_api() as (client, jobs):
+        with socket.create_connection(('127.0.0.1', client.base_url.port), timeout=2) as connection:
+            connection.sendall(
+                b'POST /api/analyses HTTP/1.1\r\nHost: localhost\r\n'
+                b'Content-Type: application/json\r\nContent-Length: 16385\r\n\r\n'
+            )
+            with connection.makefile('rb') as response:
+                assert b'413' in response.readline()
+                headers = {}
+                while (line := response.readline()) != b'\r\n':
+                    key, value = line.decode().split(':', 1)
+                    headers[key.lower()] = value.strip()
+                body = response.read(int(headers['content-length']))
+                assert json.loads(body)['error'] == 'body_limit_16KiB'
         assert not jobs.jobs
 
 
