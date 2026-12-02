@@ -270,7 +270,7 @@ Optional `parse_failure` distinguishes `invalid_json`, `schema_validation_failed
 unknown field names are redacted. Messages, inputs and response bodies are never stored.
 The general `invalid_structured_output` code remains compatible with earlier results.
 
-## Prompt design v0.2.1
+## Prompt design v0.2.2
 
 [`prompts.py`](prompts.py) combines common evidence-analysis, temporal, authority and
 injection-resistance instructions with one of the three specialist rubrics and a
@@ -278,7 +278,7 @@ separate research or strict-extraction task. The bounded reviewer gets common/re
 instructions only, without a fourth specialist role. Both live transports use the
 same pure builder; package/source JSON stays in the user message.
 
-Research v0.2.1 explicitly requires verbatim contiguous quotes from the supplied excerpt,
+Research v0.2.2 limits insights, gaps and suggestions to three each and requires verbatim contiguous quotes from the supplied excerpt,
 including Unicode and whitespace, and one concise ResearchDraft with all required fields.
 Exact substring/schema validators remain authoritative; the prompt cannot guarantee
 model compliance, and no automatic repair or retry is performed.
@@ -291,7 +291,7 @@ identify the precise gap, why it matters, and a focused D03/D04/D05 enrichment a
 Strict instructions cover the allowed signal types, exact quotes, null unknown dates,
 and provisional use without bypassing D06 gates. They do not replace code validation.
 
-`prompt_version="0.2.1"` identifies the runtime instruction revision. Contract and replay
+`prompt_version="0.2.2"` identifies the runtime instruction revision. Contract and replay
 schemas stay `0.1.0`. Replay keeps stored content and does not regenerate responses or
 prove they were produced by v2. Fake-client/replay tests check composition, schema,
 grounding and promotion behavior, **not live model quality or improvement over v1**.
@@ -328,8 +328,13 @@ rejections and limitations. It is not a `FinalReport` or a trusted `ValidatedAge
 T-027 must select report-eligible context and validate any final report separately.
 
 Enrichment suggestions remain plans for D03/D04/D05; no automatic retrieval, crawling,
-query execution or feedback loop is implemented. UI integration belongs to T-029.
-No upstream contract, T-025 verifier, model, label or collection workflow is changed.
+query execution or feedback loop is implemented. T-029 starts research only
+after Quick Analysis. Data gaps guide specialist questions and existing source
+text is reused. The application allows up to three calls, three candidates per
+specialist, 2,000-character excerpts, and a 90-second budget with no reviews or
+automatic retries. Incomplete Responses API output is classified before structured
+parsing. Reasoning token counts are nullable. Raw response tracing remains opt-in
+through the operator CLI. Browser responses exclude raw traces and paths.
 
 ```powershell
 uv run --frozen ruff check src tests scripts

@@ -3,6 +3,7 @@
 import hashlib
 import json
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 
@@ -12,7 +13,7 @@ from reposeer.agents import MultiAgentRunRequest
 from reposeer.analysis.core import CoreFeaturePackage
 from reposeer.analysis.external import ExternalContextRequest
 from reposeer.collectors.external.crawler.scope import RepositoryScopeEvidence
-from reposeer.contracts.analysis import DependencyImpact, SourceProvenance
+from reposeer.contracts.analysis import DependencyImpact, FinalReport, SourceProvenance
 from reposeer.contracts.identity import canonical_github_url, package_id
 from reposeer.contracts.models import (
     ContractModel,
@@ -119,6 +120,29 @@ class AnalysisBundle(ContractModel):
                        for key in self.core.mapping.source_ids):
                 raise ValueError('mapping_observation_missing_from_mapping_lineage')
         return scope['repository_url']
+
+
+class PackageContext(ContractModel):
+    package_id: PackageId
+    source: SourceProvenance
+    description: str | None = Field(default=None, max_length=2000)
+    description_truncated: bool = False
+    version: str | None = Field(default=None, max_length=128)
+    release_count: int | None = Field(default=None, ge=0)
+    latest_upload_at: UtcTimestamp | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AnalysisSession:
+    request: AnalyzeRequest
+    report: FinalReport
+    bundle: AnalysisBundle | None = None
+    package: PackageContext | None = None
+    collection_duration_ms: int = 0
+
+    @property
+    def analysis_run_id(self) -> str:
+        return self.report.analysis_run_id
 
 
 class ResolvedTarget(ContractModel):

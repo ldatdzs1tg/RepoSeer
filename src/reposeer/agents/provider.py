@@ -104,6 +104,9 @@ class ProviderCallDiagnostic(ContractModel):
     input_tokens: Count | None = None
     output_tokens: Count | None = None
     total_tokens: Count | None = None
+    reasoning_tokens: Count | None = None
+    response_status: str | None = None
+    incomplete_reason: str | None = None
     success: bool
     error_code: NonEmpty | None
     parse_failure: Literal[
@@ -134,7 +137,7 @@ def prepare_trace_directory(directory: Path) -> Path:
         raise ValueError('invalid_trace_directory') from None
 
 
-def _capture_raw_output(raw_response) -> dict:
+def _capture_raw_output(raw_response, *, include_text=True) -> dict:
     """Inspect only the outer JSON; retain visible assistant text, never the envelope."""
     captured = {}
     try:
@@ -149,6 +152,8 @@ def _capture_raw_output(raw_response) -> dict:
         if isinstance(incomplete, dict) and isinstance(incomplete.get('reason'), str):
             captured['incomplete_reason'] = incomplete['reason']
         captured['usage'] = document.get('usage')
+        if not include_text:
+            return captured
         segments = [part['text']
                     for output in document.get('output', []) if isinstance(output, dict)
                     and output.get('type') == 'message' and output.get('role') == 'assistant'
@@ -200,6 +205,7 @@ def _write_trace(directory, diagnostic, captured, *, model, schema, request_json
             validation_errors=[v.model_dump() for v in diagnostic.validation_errors],
             duration_ms=diagnostic.duration_ms, input_tokens=diagnostic.input_tokens,
             output_tokens=diagnostic.output_tokens, total_tokens=diagnostic.total_tokens,
+            reasoning_tokens=diagnostic.reasoning_tokens,
         )
         with target.open('x', encoding='utf-8', newline='\n') as stream:
             stream.write(json.dumps(payload, ensure_ascii=False, indent=2) + '\n')
@@ -241,9 +247,15 @@ def _parse_failure_details(error: Exception, schema) -> tuple[str, list[Provider
     return 'unknown_parse_failure', []
 
 
+def _field(value, name):
+    return value.get(name) if isinstance(value, dict) else getattr(value, name, None)
+
+
 def _usage_count(response, name: str) -> int | None:
-    usage = response.get('usage') if isinstance(response, dict) else getattr(response, 'usage', None)
-    value = usage.get(name) if isinstance(usage, dict) else getattr(usage, name, None)
+    usage = _field(response, 'usage')
+    if name == 'reasoning_tokens':
+        usage = _field(usage, 'output_tokens_details')
+    value = _field(usage, name)
     return value if type(value) is int and 0 <= value <= 9007199254740991 else None
 
 
@@ -371,7 +383,7 @@ class OpenAISpecialistLLM:
                     pass
             raise ValueError('raw_response_tracing_unsupported')
 
-    def _parse(self, data: ContractModel, schema, system_prompt: str):
+    def _parse(self, data: ContractModel, schema, system_prompt: str, *, timeout=None):
         operation = {ResearchDraft: 'research', ExtractionDraft: 'extract', ReviewDraft: 'review'}[schema]
         request_ref = data.cluster_id if isinstance(data, ReviewInput) else data.request_id
         started = perf_counter()
@@ -380,28 +392,32 @@ class OpenAISpecialistLLM:
         captured = {}
         request_json = json.dumps(data.model_dump(mode='json'))
         try:
-            parse = (self.client.responses.parse if self.trace_dir is None else
-                     self.client.responses.with_raw_response.parse)
+            raw_parse = getattr(getattr(self.client.responses, 'with_raw_response', None), 'parse', None)
+            parse = raw_parse if callable(raw_parse) else self.client.responses.parse
             received = parse(
                 model=self.model_id, store=False, max_output_tokens=self.max_output_tokens,
-                timeout=self.timeout,
+                timeout=self.timeout if timeout is None else min(self.timeout, timeout),
                 text_format=schema, input=[
                     {'role': 'system', 'content': system_prompt},
                     {'role': 'user', 'content': request_json},
                 ],
                 **({'extra_body': self._extra_body} if self._extra_body is not None else {}),
             )
-            if self.trace_dir is None:
-                response = received
-            else:
-                captured = _capture_raw_output(received)
+            if callable(raw_parse):
+                captured = _capture_raw_output(received, include_text=self.trace_dir is not None)
+                if captured.get('response_status') == 'incomplete':
+                    raise ProviderError('llm_incomplete_output')
                 response = received.parse()
+            else:
+                response = received
             if any(getattr(content, 'type', None) == 'refusal'
                    for output in getattr(response, 'output', [])
                    for content in getattr(output, 'content', [])):
                 raise ProviderError('llm_refusal')
-            if response.status != 'completed':
+            if response.status == 'incomplete':
                 raise ProviderError('llm_incomplete_output')
+            if response.status != 'completed':
+                raise ProviderError('provider_api_error')
             value = getattr(response, 'output_parsed', None)
             if value is None:
                 parse_failure = 'missing_parsed_output'
@@ -411,17 +427,25 @@ class OpenAISpecialistLLM:
             return parsed
         except Exception as error:
             error_code = _provider_error_code(error)
+            if isinstance(error, json.JSONDecodeError):
+                error_code = 'invalid_structured_output'
             if parse_failure is None and error_code in {'invalid_structured_output', 'llm_request_or_output_failed'}:
                 parse_failure, validation_errors = _parse_failure_details(error, schema)
             raise ProviderError(error_code) from None
         finally:
-            usage_response = response if getattr(response, 'usage', None) is not None else captured
+            def usage(name):
+                parsed = _usage_count(response, name)
+                return parsed if parsed is not None else _usage_count(captured, name)
+            response_status = captured.get('response_status') or _field(response, 'status')
+            incomplete_reason = captured.get('incomplete_reason') or _field(_field(response, 'incomplete_details'), 'reason')
             diagnostic = ProviderCallDiagnostic(
                 operation=operation, request_ref=request_ref,
                 duration_ms=max(0, int((perf_counter() - started) * 1000)),
-                input_tokens=_usage_count(usage_response, 'input_tokens'),
-                output_tokens=_usage_count(usage_response, 'output_tokens'),
-                total_tokens=_usage_count(usage_response, 'total_tokens'),
+                input_tokens=usage('input_tokens'),
+                output_tokens=usage('output_tokens'),
+                total_tokens=usage('total_tokens'), reasoning_tokens=usage('reasoning_tokens'),
+                response_status=response_status if response_status in {'completed', 'incomplete', 'failed', 'cancelled', 'queued', 'in_progress'} else None,
+                incomplete_reason=incomplete_reason if incomplete_reason in {'max_output_tokens', 'content_filter'} else None,
                 success=success, error_code=error_code,
                 parse_failure=parse_failure, validation_errors=validation_errors,
             )
@@ -435,6 +459,9 @@ class OpenAISpecialistLLM:
             request, ResearchDraft,
             build_system_prompt(request.agent_kind, task="research"),
         )
+
+    def research_with_timeout(self, request: ResearchHandoffRequest, timeout: float) -> ResearchDraft:
+        return self._parse(request, ResearchDraft, build_system_prompt(request.agent_kind, task="research"), timeout=timeout)
 
     def extract(self, request: AgentRequest) -> ExtractionDraft:
         return self._parse(

@@ -1,7 +1,7 @@
 """Exercise the T-020 → T-022 adapter using real pipelines and fake HTTP only."""
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -31,7 +31,7 @@ def acquisition(tmp_path):
     def handler(request):
         calls.append(request)
         if request.url.host == 'pypi.org':
-            return httpx.Response(200, json={'info': {'name': 'synthetic-demo', 'project_urls': {
+            return httpx.Response(200, json={'info': {'name': 'synthetic-demo', 'description': 'A Python toolkit for offline processing.', 'project_urls': {
                 'Home' if options['unmapped'] else 'Source': 'https://github.com/synthetic/demo'}}})
         if request.url.host == 'api.github.com':
             parts = request.url.path.split('/')
@@ -152,3 +152,46 @@ def test_live_external_context_does_not_certify_a_complete_source_census(acquisi
     assert any(row.url.host == 'blog.example' for row in calls)
     manifest = next((paths[0].metadata_dir / 'collection_runs').glob('integration_*.json'))
     assert json.loads(manifest.read_bytes())['child_run_ids']['external_crawl']
+
+
+def test_quick_with_unresolved_mapping_uses_exact_pypi_description_for_research(acquisition):
+    from reposeer.agents import MultiAgentCoordinator
+    from reposeer.agents.provider import ResearchDraft, ResearchInsightDraft
+
+    backend, calls, _, options = acquisition
+    options['unmapped'] = True
+    received = []
+
+    class FakeLLM:
+        model_id = 'test-only'
+
+        def research(self, request):
+            received.append(request)
+            return ResearchDraft(insights=[ResearchInsightDraft(
+                source_ref=request.description_source_refs[0],
+                supporting_quote=request.package_description,
+                statement='The package description describes offline processing.',
+                limitation='Only the supplied package description was examined.',
+            )], information_gaps=[], enrichment_suggestions=[])
+
+    moments = (NOW + timedelta(seconds=index) for index in range(100))
+
+    def clock():
+        return next(moments)
+
+    backend.clock = clock
+    runtime = ApplicationOrchestrator(backend, clock=clock,
+        agent_factory=lambda: MultiAgentCoordinator(FakeLLM(), execution_mode='replay', clock=clock))
+    session = runtime.analyze_quick('synthetic-demo', include_agents=True, include_external_insights=True)
+    assert session.report.result_status == 'mapping_unresolved' and session.report.mapping is None
+    assert session.report.cutoff_at < session.package.source.retrieved_at <= session.report.generated_at
+    assert session.bundle is None and session.package.source.source_url == 'https://pypi.org/pypi/synthetic-demo/json'
+    assert not received and [row.url.host for row in calls] == ['pypi.org']
+    result = runtime.analyze_research(session)
+    assert len(received) == result['provider_calls'] == 2
+    assert all(row.research_questions and row.repo_id is None for row in received)
+    assert all(row.package_description == session.package.description for row in received)
+    assert all(row.description_source_refs == [session.package.source.source_id] for row in received)
+    assert any(row['error_code'] == 'no_usable_text' for row in result['specialists'])
+    assert len(result['report_evidence']) == 2
+    assert [row.url.host for row in calls] == ['pypi.org']

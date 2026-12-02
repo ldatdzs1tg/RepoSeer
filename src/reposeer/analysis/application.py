@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from time import perf_counter
 from typing import Protocol
 from uuid import uuid4
 
@@ -14,12 +15,15 @@ from reposeer.analysis.application_inputs import (
     AnalysisBackend,
     AnalysisBundle,
     AnalysisInputError,
+    AnalysisSession,
     AnalyzeRequest,
     ResolvedTarget,
     StoredAnalysisBackend,
     parse_identifier,
 )
+from reposeer.analysis.collection_backend import package_context
 from reposeer.analysis.core import CoreFeaturePackage, analyze_core
+from reposeer.analysis.data_gaps import assess_data_gaps
 from reposeer.analysis.external import (
     EvidenceVerifier,
     ExternalContextResult,
@@ -107,11 +111,12 @@ class ApplicationOrchestrator:
                  agent_factory: Callable[[], MultiAgentCoordinator] | None = None,
                  official_status_provider: OfficialStatusProvider | None = None,
                  impact_provider: Callable[[str, str], ImpactContext] | None = None,
-                 reports_dir: Path | None = None, clock: Callable[[], datetime] | None = None):
+                 reports_dir: Path | None = None, data_dir: Path | None = None, clock: Callable[[], datetime] | None = None):
         self.backend, self.model_path, self.enhanced_model = backend, model_path, enhanced_model
         self.evidence_verifier, self.agent_coordinator = evidence_verifier, agent_coordinator
         self.agent_factory, self.official_status_provider = agent_factory, official_status_provider
         self.impact_provider, self.reports_dir = impact_provider, reports_dir
+        self.data_dir = data_dir
         self.clock = clock or (lambda: datetime.now(UTC))
 
     def now(self) -> str:
@@ -324,8 +329,72 @@ class ApplicationOrchestrator:
                 report = validate_final_report(data)
         return report
 
-    def analyze_repository(self, identifier: str, **options) -> FinalReport:
+    def analyze_quick(self, identifier: str, **options) -> AnalysisSession:
         request = AnalyzeRequest(identifier=identifier, **options)
+        return self._analyze(request.model_copy(update={
+            'include_agents': False, 'include_external_insights': False,
+        }), allow_external=False)
+
+    def analyze_research(self, session: AnalysisSession) -> dict:
+        report = session.report
+        gaps = assess_data_gaps(report, session.package, session.bundle)
+        request = agent_request(session.bundle, report.analysis_run_id, report=report,
+                                package=session.package, gaps=gaps)
+        reason = None
+        try:
+            coordinator = self.agent_coordinator or (self.agent_factory() if self.agent_factory else None)
+        except Exception:
+            coordinator = None
+            reason = 'agent_provider_unavailable'
+        if coordinator is None:
+            reason = reason or 'agent_provider_unavailable'
+            coordinator = MultiAgentCoordinator(None, execution_mode='replay', clock=self.clock)
+        result = coordinator.analyze_research(request)
+        result = MultiAgentRunResult.model_validate(result.model_dump())
+        if (result.analysis_run_id, result.package_id, result.cutoff_at) != (
+            report.analysis_run_id, report.package_id, report.cutoff_at,
+        ):
+            raise ValueError('agent_run_identity_mismatch')
+        sources = merge_records(report.sources, session.bundle.agent_sources if session.bundle else [], 'source_id')
+        if session.package:
+            sources = merge_records(sources, [session.package.source], 'source_id')
+        if session.bundle and session.bundle.external:
+            sources = merge_records(sources, [row.source() for row in session.bundle.external.documents], 'source_id')
+        limitations = list(result.limitations)
+        try:
+            evidence, _, omitted = report_agent_output(
+                session.bundle, request, result, {row.source_id: row for row in sources}, package=session.package)
+        except (ValueError, KeyError):
+            evidence, omitted = [], len(result.research_grounding)
+        if omitted:
+            limitations.append(f'{omitted} findings lack exact FinalReport source lineage.')
+        if self.data_dir is not None:
+            try:
+                artifact = self.data_dir / 'analysis_runs' / report.analysis_run_id / 'agent_result.json'
+                write_json_atomic(artifact, result.model_dump(mode='json'))
+            except OSError:
+                limitations.append('Research artifact could not be saved.')
+        cited_sources = {receipt.source_ref for receipt in result.research_grounding}
+        return {
+            'overall_status': 'unavailable' if reason else result.overall_status,
+            'reason': reason, 'analysis_run_id': report.analysis_run_id,
+            'data_gaps': [gap.model_dump(mode='json') for gap in gaps],
+            'specialists': [row.model_dump(mode='json') for row in result.research_responses],
+            'execution': [row.model_dump(mode='json') for row in result.agent_execution_statuses if row.lane == 'research'],
+            'grounding': [row.model_dump(mode='json') for row in result.research_grounding],
+            'sources': [{'source_id': row.source_id, 'source_url': str(row.source_url)} for row in sources
+                        if row.source_id in cited_sources],
+            'report_evidence': [row.model_dump(mode='json') for row in evidence],
+            'limitations': limitations, 'provider_calls': result.provider_calls,
+            'coverage': result.coverage_summary.model_dump(mode='json'),
+            'provider_diagnostics': [row.model_dump(mode='json', exclude={'trace_file'})
+                                     for row in result.provider_call_diagnostics],
+        }
+
+    def analyze_repository(self, identifier: str, **options) -> FinalReport:
+        return self._analyze(AnalyzeRequest(identifier=identifier, **options)).report
+
+    def _analyze(self, request: AnalyzeRequest, *, allow_external=True) -> AnalysisSession:
         if request.cutoff_at is not None and request.cutoff_at > self.now():
             raise AnalysisInputError('cutoff_cannot_be_in_the_future')
         target = self.backend.resolve(request.model_copy(deep=True))
@@ -337,6 +406,31 @@ class ApplicationOrchestrator:
         cutoff, run_id = target.cutoff_at or self.now(), str(uuid4())
         if cutoff > self.now():
             raise AnalysisInputError('cutoff_cannot_be_in_the_future')
+        collection_duration = 0
+
+        def finish(report, bundle):
+            context = None
+            try:
+                if bundle:
+                    context = next((item for raw in bundle.mapping_evidence
+                                    if (item := package_context(raw, target.package_id)) is not None), None)
+                loader = getattr(self.backend, 'partial_context', None)
+                _, repository = parse_identifier(request.identifier)
+                if context is None and loader and repository is None:
+                    context = loader(target, run_id)
+            except (OSError, ValueError, TypeError):
+                pass
+            if context is not None and bundle is None:
+                data = report.model_dump()
+                data['sources'] = merge_records(report.sources, [context.source], 'source_id')
+                data['generated_at'] = self.now()
+                data['limitations'].append('PyPI metadata was observed, but CORE inputs are incomplete.')
+                report = validate_final_report(data)
+            report = self._finish(report, request, bundle)
+            if bundle:
+                bundle = bundle.model_copy(update={'mapping_evidence': []})
+            return AnalysisSession(request, report, bundle, context, collection_duration)
+
         mapping = target.bundle.core.mapping if target.bundle else None
         base = self._base(request, target.package_id, cutoff, run_id, mapping=mapping,
                           sources=target.bundle.core.sources if target.bundle else [])
@@ -344,9 +438,9 @@ class ApplicationOrchestrator:
             official = self._official(target.bundle, target.package_id, cutoff)
             known = self._known_report(base, official)
         except Exception:
-            return self._finish(self._no_score(base, 'official_status_check_failed', status='failed'), request, None)
+            return finish(self._no_score(base, 'official_status_check_failed', status='failed'), None)
         if known is not None:
-            return self._finish(known, request, target.bundle)
+            return finish(known, target.bundle)
         try:
             registered_b = False
             if self.enhanced_model is not None:
@@ -356,10 +450,14 @@ class ApplicationOrchestrator:
                 except Exception:
                     pass
             # An unregistered Model B never triggers external collection just by selecting ENHANCED.
-            collection_request = request.model_copy(update={'include_external_insights': (
-                request.include_external_insights or request.include_agents
+            collection_request = request.model_copy(update={'include_external_insights': allow_external and (
+                request.include_external_insights
                 or (request.mode_requested == 'ENHANCED' and registered_b))})
-            bundle = self.backend.collect(target.model_copy(deep=True), collection_request, run_id)
+            started = perf_counter()
+            try:
+                bundle = self.backend.collect(target.model_copy(deep=True), collection_request, run_id)
+            finally:
+                collection_duration = round((perf_counter() - started) * 1000)
             bundle = AnalysisBundle.model_validate(bundle.model_dump())
             core = bundle.core
             if core.snapshot.package_id != target.package_id or (
@@ -370,7 +468,7 @@ class ApplicationOrchestrator:
                                         mapping=core.mapping, sources=core.sources)
             known = self._known_report(collected_base, self._official(bundle, target.package_id, core.snapshot.cutoff_at))
             if known is not None:
-                return self._finish(known, request, bundle)
+                return finish(known, bundle)
             report = analyze_core(core, self.model_path or Path('__no_registered_model_a__'),
                                   mode_requested=request.mode_requested, purpose=request.purpose,
                                   clock=self.clock, analysis_run_id=run_id)
@@ -381,11 +479,11 @@ class ApplicationOrchestrator:
             reason = str(error) if str(error) in allowed else 'collection_failed'
             status = ('mapping_unresolved' if reason in codes else 'unsupported' if reason == 'unsupported_repository'
                       else 'failed' if reason in {'collection_stage_failed', 'collection_failed'} else 'insufficient_evidence')
-            return self._finish(self._no_score(base, reason, status=status), request, None)
+            return finish(self._no_score(base, reason, status=status), None)
         except Exception:
-            return self._finish(self._no_score(base, 'collection_or_core_analysis_failed', status='failed'), request, None)
+            return finish(self._no_score(base, 'collection_or_core_analysis_failed', status='failed'), None)
         if report.result_status in {'already_abandoned', 'scheduled_cessation'}:
-            return self._finish(report, request, bundle)
+            return finish(report, bundle)
         reason = (self._model_b_reason(core, request) if request.mode_requested == 'ENHANCED'
                   and report.result_status == 'predicted' else None)
         wants_external = (request.include_external_insights or request.include_agents
@@ -397,11 +495,11 @@ class ApplicationOrchestrator:
         except Exception:
             failure_base = self._base(request, target.package_id, core.snapshot.cutoff_at, run_id,
                                       mapping=core.mapping, sources=core.sources)
-            return self._finish(self._no_score(failure_base, 'official_status_recheck_failed', status='failed'), request, bundle)
+            return finish(self._no_score(failure_base, 'official_status_recheck_failed', status='failed'), bundle)
         if known is not None:
-            return self._finish(known, request, bundle)
+            return finish(known, bundle)
         data = self._enhance(data, core, request, external, reason)
-        return self._finish(validate_final_report(data), request, bundle)
+        return finish(validate_final_report(data), bundle)
 
 
 def analyze_repository(identifier: str, *, model_path: Path | None = None,

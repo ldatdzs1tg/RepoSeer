@@ -1,4 +1,4 @@
-# RepoSeer frontend (T-028)
+# RepoSeer frontend
 
 This directory is a standalone, buildless HTML/CSS/JavaScript client. It has no
 Python imports, model files, secrets, framework dependencies or shared filesystem
@@ -27,18 +27,19 @@ configuration). Windows users can use `python` instead of `python3`; the backend
 command may be written on one line in PowerShell.
 
 Click **Load example** for CORE, ENHANCED, fallback, known cessation, scheduled
-cessation and no-score. Click **Analyze repository** with `synthetic-demo` to run
-the actual T-027 orchestrator using the synthetic bundle. Request ENHANCED to see
-the explicit CORE fallback; enable insights and specialist agents to exercise
-T-025/T-026 replay. These fixtures demonstrate integration, not model quality.
+cessation and no-score. Click **Analyze** with `synthetic-demo` to render the
+Quick Analysis report. Click **AI-assisted Analysis** below the report to run
+the three specialists from the replay. The initial report stays visible while
+research runs. The demo needs no local dataset. Its synthetic model is only for
+software integration.
 
 For real prepared inputs, replace `--input-bundle` and `--model`. For current
 network collection, remove `--input-bundle` and add `--live`. A GitHub URL needs
 an independently verified package mapping; use the optional PyPI mapping field
 to select its package. Missing historical proof can correctly return no-score.
 Live LLM requests additionally require server-side `--agent-live`, the functional
-extra and provider configuration described in the orchestrator guide. A browser
-checkbox alone never grants network access or configures a provider.
+extra and provider configuration described in the orchestrator guide. The browser
+submits a separate research job using the completed quick job ID.
 
 Change the API address in [config.js](config.js). If you change the frontend
 origin, start the backend with the corresponding `--origin http://localhost:PORT`.

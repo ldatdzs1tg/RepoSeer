@@ -1,13 +1,17 @@
 """Project grounded D07 output to report-only T-021 evidence; never promote E2 events."""
 
+import re
+
 from reposeer.agents import MultiAgentRunRequest, MultiAgentRunResult
 from reposeer.agents.intake import SPECIALISTS, IntakeSummary, request_id_for
-from reposeer.analysis.application_inputs import AnalysisBundle
+from reposeer.analysis.application_inputs import AnalysisBundle, PackageContext
+from reposeer.analysis.data_gaps import DataGap
 from reposeer.contracts.analysis import (
     AgentProvenance,
     AnalysisCoverage,
     AnalysisEvidence,
     EvidenceCitation,
+    FinalReport,
     SourceProvenance,
 )
 from reposeer.contracts.specialist_agents import (
@@ -22,49 +26,81 @@ CONTEXTS = {'package_specific': 'direct_package', 'function_level': 'same_functi
 KINDS = dict(zip(SPECIALISTS, ('maintenance', 'functional_demand', 'migration'), strict=True))
 
 
-def agent_request(bundle: AnalysisBundle, analysis_run_id: str) -> MultiAgentRunRequest:
-    if bundle.agents is not None:
+TOPICS = {
+    'maintenance': r'\b(?:maintain(?:er|ers|ed|ing|ance)?|deprecat\w*|end.of.support|release notes|changelog|support policy)\b',
+    'functional': r'\b(?:documentation|guide|tutorial|workflow|capabilit\w*|use cases?|reference)\b',
+    'alternatives': r'\b(?:alternativ\w*|migrat\w*|compar\w*|replac\w*|compatib\w*)\b',
+}
+
+
+def agent_request(bundle: AnalysisBundle | None, analysis_run_id: str, *,
+                  report: FinalReport | None = None, package: PackageContext | None = None,
+                  gaps: list[DataGap] | None = None) -> MultiAgentRunRequest:
+    if bundle and bundle.agents is not None:
         data = bundle.agents.model_dump()
         data['analysis_run_id'] = analysis_run_id
         for lane in ('research_requests', 'strict_requests'):
             for child in data[lane]:
                 child['analysis_run_id'] = analysis_run_id
+                if lane == 'research_requests' and gaps is not None:
+                    questions = [gap.research_question for gap in gaps if gap.suggested_specialist == child['agent_kind']
+                                 and gap.research_question]
+                    child['research_questions'] = list(dict.fromkeys(child['research_questions'] + questions))[:10]
         return MultiAgentRunRequest.model_validate(data)
-    core = bundle.core
-    documents = [document for document in (bundle.external.documents if bundle.external else [])
-                 if document.relevance.decision == 'relevant']
-    candidates = [ResearchCandidate(
-        candidate_id=document.source_id, source_ref=document.source_id,
-        source_url=document.article.canonical_url, source_kind='external',
-        relevance_status='relevant', topic_hint=None,
-        text_excerpt=document.article.content_text[:10000] if document.article.content_text else None,
-        published_at=document.article.published_at, available_at=document.article.content_available_at,
-        fetched_at=document.article.provenance.retrieved_at,
-    ) for document in documents[:50]]
-    # The D07 coordinator bounds excerpts and retains its own truncation/omission audit.
-    requests = [ResearchHandoffRequest(
-        schema_version='0.1.0', record_type='specialist_research_request',
-        analysis_run_id=analysis_run_id, request_id=request_id_for(analysis_run_id, kind),
-        agent_kind=kind, package_id=core.snapshot.package_id, repo_id=core.snapshot.repo_id,
-        cutoff_at=core.snapshot.cutoff_at, package_description=None, description_source_refs=[],
-        candidates=candidates,
-        research_questions=[],
-    ) for kind in SPECIALISTS]
+    core = bundle.core if bundle else None
+    subject = report.package_id if report else core.snapshot.package_id
+    cutoff = report.cutoff_at if report else core.snapshot.cutoff_at
+    mapping = report.mapping if report else core.mapping
+    documents = [document for document in (bundle.external.documents if bundle and bundle.external else [])
+                 if document.relevance.decision == 'relevant' and document.article.content_text]
+    candidates = []
+    for document in documents[:50]:
+        text = document.article.content_text
+        hints = f'{document.query_intent} {document.article.title or ""} {text[:2000]}'
+        topics = {topic for topic, pattern in TOPICS.items() if re.search(pattern, hints, re.I)}
+        candidates.append((ResearchCandidate(
+            candidate_id=document.source_id, source_ref=document.source_id,
+            source_url=document.article.canonical_url, source_kind='external',
+            relevance_status='relevant', topic_hint=None, text_excerpt=text[:10000],
+            published_at=document.article.published_at, available_at=document.article.content_available_at,
+            fetched_at=document.article.provenance.retrieved_at,
+        ), topics, len(text)))
+    requests, retained = [], {}
+    for kind, topic in zip(SPECIALISTS, TOPICS, strict=True):
+        if gaps is None:  # Existing synchronous CLI and replay handoffs.
+            selected = [(candidate, length) for candidate, _, length in candidates]
+        else:
+            selected = [(candidate.model_copy(update={'topic_hint': topic, 'text_excerpt': candidate.text_excerpt[:2000]}), length)
+                        for candidate, topics, length in candidates if topic in topics][:3]
+        retained.update({candidate.source_ref: length > len(candidate.text_excerpt) for candidate, length in selected})
+        description = package.description if package and (
+            topic != 'maintenance' or bool(selected) or package.release_count or re.search(
+                TOPICS['maintenance'], package.description or '', re.I)) else None
+        requests.append(ResearchHandoffRequest(
+            schema_version='0.1.0', record_type='specialist_research_request',
+            analysis_run_id=analysis_run_id, request_id=request_id_for(analysis_run_id, kind),
+            agent_kind=kind, package_id=subject, repo_id=mapping.repo_id if mapping else None,
+            cutoff_at=cutoff, package_description=description,
+            description_source_refs=[package.source.source_id] if description else [],
+            candidates=[candidate for candidate, _ in selected],
+            research_questions=[gap.research_question for gap in gaps or []
+                                if gap.suggested_specialist == kind and gap.research_question],
+        ))
     return MultiAgentRunRequest(
         schema_version='0.1.0', record_type='multi_agent_run_request',
-        analysis_run_id=analysis_run_id, package_id=core.snapshot.package_id,
-        cutoff_at=core.snapshot.cutoff_at, research_requests=requests, strict_requests=[],
+        analysis_run_id=analysis_run_id, package_id=subject, cutoff_at=cutoff,
+        research_requests=requests, strict_requests=[],
         intake_summary=IntakeSummary(
             records_seen=len(documents), accepted_candidates=len(documents),
-            retained_candidates=len(candidates), omitted_candidates=len(documents) - len(candidates),
-            truncated_excerpts=sum(bool(row.article.content_text) and len(row.article.content_text) > 10000
-                                   for row in documents[:50]),
+            retained_candidates=len(retained), omitted_candidates=len(documents) - len(retained),
+            truncated_excerpts=sum(retained.values()) + int(bool(package and package.description_truncated)),
         ),
     )
 
 
-def report_agent_output(bundle: AnalysisBundle, request: MultiAgentRunRequest,
-                        result: MultiAgentRunResult, sources: dict[str, SourceProvenance]):
+def report_agent_output(bundle: AnalysisBundle | None, request: MultiAgentRunRequest,
+                        result: MultiAgentRunResult, sources: dict[str, SourceProvenance], *,
+                        package: PackageContext | None = None):
     """Keep exact source metadata and offsets; discard unresolved report references."""
     evidence, used, omitted = [], set(), 0
     if any(getattr(result, field) != getattr(request, field)
@@ -81,7 +117,9 @@ def report_agent_output(bundle: AnalysisBundle, request: MultiAgentRunRequest,
     for response in result.strict_responses:
         validate_agent_pair(strict_requests[response.request_id], response)
     passages = {}
-    for document in (bundle.external.documents if bundle.external else []):
+    if package and package.description and sources.get(package.source.source_id) == package.source:
+        passages[package.source.source_id] = [(package.description, 0)]
+    for document in (bundle.external.documents if bundle and bundle.external else []):
         if document.article.content_text:
             passages.setdefault(document.source_id, []).append((document.article.content_text, 0))
     for child in request.strict_requests:

@@ -135,6 +135,24 @@ registration and dependency corpus are deployment dependencies. No JSON boolean 
 agent recommendation replaces them. The local bundle adapter consumes an upstream
 reviewed `CoreFeaturePackage`; structural validation does not authenticate its history.
 
+## Quick Analysis and research
+
+`analyze_quick()` creates an internal session containing the validated report,
+available CORE inputs and bounded package context. It runs without an LLM or
+external collection. The session can preserve validated PyPI metadata even when
+GitHub mapping or CORE features fail, with the no-score reason and coverage visible.
+
+`analyze_research(session)` converts report gaps into specialist questions and
+routes relevant saved text by topic. PyPI descriptions retain their actual
+observation provenance. Research uses the existing run ID, preserves the initial
+report, and keeps suggestions as proposed investigations. It does not fetch more
+evidence. `analyze_repository()` remains the synchronous CLI entry point for
+explicitly requested stages and replay.
+
+Model A still requires an approved artifact and compatible inference policy.
+The separately named 12-month release-inactivity outcome concerns PyPI versions.
+Maintenance cessation uses a distinct target and release approval is independent.
+
 ## Specialist and impact handoff
 
 Inject `agent_coordinator` or a lazy `agent_factory`. The CLI requires `--agents` plus
@@ -149,7 +167,7 @@ specialists. Truncation/omission counters remain in the D07 input audit. Run ide
 is assigned by the application, while specialist request IDs remain replayable.
 Returned identities, original request/response pairs, source revisions, content hashes,
 quotes and offsets are rechecked before projection to T-021 evidence. Research findings
-need a retained full document or a bound D06 passage to establish exact source offsets.
+need an exact source representation, such as an observed PyPI description, a retained document or a bound D06 passage.
 Unresolved findings are omitted with an explicit limitation; no source is invented.
 
 All projected D07 findings use `report_only`. Processing assignments do not become a
