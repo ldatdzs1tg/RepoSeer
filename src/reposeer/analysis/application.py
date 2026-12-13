@@ -9,8 +9,8 @@ from uuid import uuid4
 
 from pydantic import Field, model_validator
 
-from reposeer.agents import MultiAgentCoordinator, MultiAgentRunResult
-from reposeer.agents.orchestrator import validate_research_grounding
+from reposeer.agents import MultiAgentCoordinator, MultiAgentRunRequest, MultiAgentRunResult
+from reposeer.agents.orchestrator import ResearchRoutingAudit, validate_research_grounding
 from reposeer.analysis.agent_reporting import (
     agent_request,
     report_agent_output,
@@ -23,13 +23,14 @@ from reposeer.analysis.application_inputs import (
     AnalysisInputError,
     AnalysisSession,
     AnalyzeRequest,
+    ResearchEvidence,
     ResolvedTarget,
     StoredAnalysisBackend,
     parse_identifier,
 )
 from reposeer.analysis.collection_backend import package_context
 from reposeer.analysis.core import CoreFeaturePackage, analyze_core
-from reposeer.analysis.data_gaps import assess_data_gaps
+from reposeer.analysis.data_gaps import DataGap, assess_data_gaps
 from reposeer.analysis.external import (
     EvidenceVerifier,
     ExternalContextResult,
@@ -341,13 +342,20 @@ class ApplicationOrchestrator:
             'include_agents': False, 'include_external_insights': False,
         }), allow_external=False)
 
-    def analyze_research(self, session: AnalysisSession) -> dict:
+    def prepare_research(self, session: AnalysisSession) -> tuple[
+        tuple[ResearchEvidence, ...], list[DataGap], MultiAgentRunRequest, ResearchRoutingAudit,
+    ]:
+        """Prepare the planned handoff using only the retained Quick Analysis session."""
         report = session.report
-        started = perf_counter()
         selected = session_evidence(session)
         gaps = assess_data_gaps(report, session.package, session.bundle, evidence=selected)
         request = agent_request(session.bundle, report.analysis_run_id, report=report, gaps=gaps, selected=selected)
-        audit = research_routing(request, selected)
+        return selected, gaps, request, research_routing(request, selected)
+
+    def analyze_research(self, session: AnalysisSession) -> dict:
+        report = session.report
+        started = perf_counter()
+        selected, gaps, request, audit = self.prepare_research(session)
         preparation_duration = round((perf_counter() - started) * 1000)
         reason, coordinator = None, None
         if any(row.should_run for row in audit.routing):

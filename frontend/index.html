@@ -99,104 +99,78 @@
     </header>
 
     <div class="page">
-      <section class="hero-header">
-        <div class="hero-copy">
-          <div class="eyebrow">
-            <span class="eyebrow-dot"></span>
-            OPEN SOURCE, IN FOCUS
-          </div>
-          <h1>Look beyond the <span class="gradient-text">last commit.</span></h1>
-          <p>Explore maintenance signals, trace verifiable evidence, and forecast 12-month continuity with transparent uncertainty.</p>
-        </div>
-        <div class="hero-badges">
-          <span class="outline-tag">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-            12-month horizon
-          </span>
-        </div>
-      </section>
-
       <section class="panel spotlight-card analysis-form" aria-labelledby="analyze-heading">
         <div class="section-heading">
           <div>
-            <h2 id="analyze-heading">Analyze a repository</h2>
-            <span class="muted">Enter a PyPI package name or verified GitHub repository URL</span>
+            <h1 id="analyze-heading">Analyze a Python package</h1>
+            <p class="muted">Inspect package activity, available evidence, and maintenance outlook.</p>
           </div>
           <div class="keyboard-tip" aria-hidden="true">Press <kbd>/</kbd> to focus</div>
         </div>
 
         <form id="analysis-form">
           <div class="input-line">
-            <label class="search-field">
+            <div class="search-field">
               <svg class="search-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
               </svg>
-              <input id="identifier" name="identifier" value="synthetic-demo" placeholder="Package name or https://github.com/owner/repo" required aria-label="Package name or GitHub URL" autocomplete="off" spellcheck="false">
+              <input id="identifier" name="identifier" placeholder="Enter a PyPI package or GitHub repository URL" required aria-label="Package name or GitHub URL" aria-describedby="mapping-hint" autocomplete="off" spellcheck="false">
               <button type="button" id="clear-identifier" class="input-clear-btn" aria-label="Clear input" title="Clear">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
               </button>
-            </label>
+            </div>
             <button id="analyze" type="submit" class="primary">
               <svg class="btn-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
               <span class="btn-text">Analyze</span>
             </button>
           </div>
 
-          <div class="quick-presets" aria-label="Orchestrator input suggestions">
-            <span class="preset-label">Orchestrator bundle:</span>
-            <button type="button" class="preset-chip preset-accent" data-fill="synthetic-demo" title="Fill synthetic-demo to run the real orchestrator">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
-              synthetic-demo
-            </button>
-          </div>
-
-          <div class="options">
-            <label>
-              <span class="label-text">Analysis mode</span>
-              <select id="mode">
-                <option value="CORE">CORE</option>
-                <option value="ENHANCED">ENHANCED</option>
-              </select>
-            </label>
-            <label>
-              <span class="label-text">Purpose</span>
-              <select id="purpose">
-                <option value="retrospective_analysis">Retrospective analysis</option>
-                <option value="current_inference" selected>Current inference</option>
-              </select>
-            </label>
-            <label>
-              <span class="label-text">Cutoff (UTC, optional)</span>
-              <input type="datetime-local" id="cutoff" step="1">
-            </label>
-            <label>
-              <span class="label-text">PyPI mapping (optional)</span>
-              <input id="package" placeholder="Select package for GitHub URL">
-            </label>
-          </div>
-
-          <div class="form-footer">
-            <div class="checks">
-              <label class="switch-control">
-                <input type="checkbox" id="impact">
-                <span class="switch-track"><span class="switch-thumb"></span></span>
-                <span class="switch-label">Dependency impact</span>
+          <p id="mapping-hint" class="muted" hidden>GitHub analysis requires a verified mapping to a PyPI package. Enter the package name in Advanced options.</p>
+          <details id="advanced-options" class="workspace-disclosure">
+            <summary>Advanced options</summary>
+            <div class="options">
+              <label>
+                <span class="label-text">Analysis mode</span>
+                <select id="mode">
+                  <option value="CORE">Standard (CORE)</option>
+                  <option value="ENHANCED">Experimental (ENHANCED)</option>
+                </select>
+              </label>
+              <label>
+                <span class="label-text">Purpose</span>
+                <select id="purpose">
+                  <option value="retrospective_analysis">Retrospective analysis</option>
+                  <option value="current_inference" selected>Current inference</option>
+                </select>
+              </label>
+              <label>
+                <span class="label-text">Cutoff (UTC, optional)</span>
+                <input type="datetime-local" id="cutoff" step="1">
+              </label>
+              <label>
+                <span class="label-text">PyPI mapping (optional)</span>
+                <input id="package" placeholder="Select package for GitHub URL">
               </label>
             </div>
-            <span class="muted footer-note">Data access is configured by the API server.</span>
-          </div>
+
+            <div class="form-footer">
+              <div class="checks">
+                <label class="switch-control">
+                  <input type="checkbox" id="impact">
+                  <span class="switch-track"><span class="switch-thumb"></span></span>
+                  <span class="switch-label">Dependency impact</span>
+                </label>
+              </div>
+            </div>
+          </details>
         </form>
       </section>
 
-      <div class="demo-bar" id="demo-bar">
-        <div class="demo-info">
-          <span class="demo-label">SYNTHETIC FIXTURES</span>
-          <span class="demo-desc">Preview report states on synthetic-demo fixture</span>
-        </div>
-        <div class="demo-pills" id="scenario-pills" role="group" aria-label="Synthetic example reports">
-          <span class="muted">Loading examples…</span>
-        </div>
-      </div>
+      <details class="demo-bar workspace-disclosure" id="demo-bar" hidden>
+        <summary>Demo examples</summary>
+        <p class="muted">Synthetic examples for demonstration only.</p>
+        <div class="demo-pills" id="scenario-pills" role="group" aria-label="Synthetic example reports"></div>
+      </details>
 
       <div class="pipeline-bar" id="pipeline-bar" data-state="idle">
         <div class="pipeline-steps" aria-hidden="true">
@@ -223,139 +197,76 @@
             <div class="report-pkg-row">
               <h2 id="report-package"></h2>
               <span class="pill accent" id="report-scenario-badge" hidden></span>
-              <span class="run-id-chip" id="report-run-id" title="Click to copy Analysis Run ID"></span>
             </div>
             <p id="report-subtitle"></p>
-          </div>
-          <div class="report-actions">
-            <button id="inspect-json" class="secondary action-btn" type="button" title="Inspect formatted JSON">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-              <span>Inspect JSON</span>
-            </button>
-            <button id="copy-json" class="secondary action-btn" type="button" title="Copy report JSON to clipboard">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-              <span>Copy JSON</span>
-            </button>
-            <button id="download" class="secondary action-btn" type="button" title="Download original FinalReport JSON">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              <span>Export JSON</span>
-            </button>
           </div>
         </div>
 
         <div id="synthetic-notice" class="notice" hidden>
           <svg class="notice-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
-          <span><strong>Synthetic fixture</strong> · For interface demonstration only. These values are not estimates for a real package.</span>
-        </div>
-
-        <div class="summary-grid">
-          <section class="panel spotlight-card outcome" id="outcome"></section>
-          <section class="panel spotlight-card metadata" id="metadata"></section>
-          <section class="panel spotlight-card impact" id="impact-card"></section>
-        </div>
-
-        <div class="tabs-container">
-          <div class="tabs" role="tablist" aria-label="Report details">
-            <button role="tab" id="tab-evidence" aria-selected="true" aria-controls="details" data-tab="evidence">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-              <span>Evidence</span>
-              <span id="evidence-count" class="counter-badge">0</span>
-            </button>
-            <button role="tab" id="tab-coverage" aria-selected="false" aria-controls="details" data-tab="coverage" tabindex="-1">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
-              <span>Coverage</span>
-              <span id="coverage-count" class="counter-badge">0</span>
-            </button>
-            <button role="tab" id="tab-sources" aria-selected="false" aria-controls="details" data-tab="sources" tabindex="-1">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
-              <span>Sources & cutoff</span>
-              <span id="sources-count" class="counter-badge">0</span>
-            </button>
-            <button role="tab" id="tab-model" aria-selected="false" aria-controls="details" data-tab="model" tabindex="-1">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2" ry="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>
-              <span>Model & limitations</span>
-            </button>
-          </div>
+          <span>Synthetic example — for demonstration only</span>
         </div>
 
         <section class="panel research-section" id="package-overview" aria-label="Package overview" hidden></section>
-        <section class="panel research-section" id="research-section" aria-label="AI-assisted Analysis" hidden>
-          <button type="button" class="secondary" id="research-start">AI-assisted Analysis</button>
-          <p id="research-progress" role="status" aria-live="polite"></p>
-          <div id="research-result"></div>
-        </section>
-        <section id="details" class="panel details" role="tabpanel" aria-labelledby="tab-evidence"></section>
-      </section>
-
-      <section id="empty" class="empty">
-        <div class="empty-visual" aria-hidden="true">
-          <svg class="constellation-svg" viewBox="0 0 420 140" fill="none">
-            <defs>
-              <linearGradient id="flow-grad" x1="0" y1="0" x2="1" y2="0">
-                <stop offset="0%" stop-color="var(--primary)" stop-opacity="0.15"/>
-                <stop offset="50%" stop-color="var(--accent)" stop-opacity="0.9"/>
-                <stop offset="100%" stop-color="var(--primary)" stop-opacity="0.2"/>
-              </linearGradient>
-            </defs>
-            <path class="flow-path" d="M 62 32 C 135 32, 145 70, 210 70" stroke="url(#flow-grad)" stroke-width="1.8" stroke-dasharray="4 4"/>
-            <path class="flow-path" d="M 62 70 L 210 70" stroke="url(#flow-grad)" stroke-width="1.8" stroke-dasharray="4 4"/>
-            <path class="flow-path" d="M 62 108 C 135 108, 145 70, 210 70" stroke="url(#flow-grad)" stroke-width="1.8" stroke-dasharray="4 4"/>
-            <path class="flow-path flow-out" d="M 210 70 L 358 70" stroke="url(#flow-grad)" stroke-width="2.2" stroke-dasharray="5 4"/>
-
-            <g class="c-node">
-              <circle cx="52" cy="32" r="14" class="c-ring"/>
-              <circle cx="52" cy="32" r="4.5" fill="var(--primary)"/>
-            </g>
-            <g class="c-node">
-              <circle cx="52" cy="70" r="14" class="c-ring"/>
-              <circle cx="52" cy="70" r="4.5" fill="var(--accent)"/>
-            </g>
-            <g class="c-node">
-              <circle cx="52" cy="108" r="14" class="c-ring"/>
-              <circle cx="52" cy="108" r="4.5" fill="var(--risk-low)"/>
-            </g>
-
-            <g class="c-core">
-              <circle cx="210" cy="70" r="28" class="c-pulse"/>
-              <circle cx="210" cy="70" r="20" class="c-core-bg"/>
-              <polygon points="210,59 219.5,64.5 219.5,75.5 210,81 200.5,75.5 200.5,64.5" stroke="var(--primary)" stroke-width="1.8" fill="none"/>
-              <circle cx="210" cy="70" r="3" fill="var(--primary)"/>
-            </g>
-
-            <g class="c-node">
-              <circle cx="368" cy="70" r="16" class="c-ring"/>
-              <path d="M 362 70 L 366.5 74.5 L 375 65.5" stroke="var(--risk-low)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-            </g>
-          </svg>
+        <div class="summary-grid">
+          <section class="panel spotlight-card outcome" id="outcome"></section>
+          <section class="panel spotlight-card outcome" id="maintenance-status"></section>
+          <section class="panel spotlight-card impact" id="impact-card" hidden></section>
         </div>
 
-        <h2>A clearer view starts with a package.</h2>
-        <p>Your report combines maintenance risk signals, verified citations, temporal cutoff boundaries, and independent ecosystem impact.</p>
+        <section class="panel research-section" id="data-quality" aria-label="Data quality"></section>
+        <section class="panel research-section" id="research-section" aria-labelledby="research-heading" hidden>
+          <h3 id="research-heading">AI-assisted Analysis</h3>
+          <p class="muted">Analyze the available evidence without collecting additional data.</p>
+          <div id="research-preview"></div>
+          <div class="research-actions">
+            <button type="button" class="secondary" id="research-start" aria-describedby="research-progress">Run AI-assisted Analysis</button>
+            <button type="button" class="secondary" id="research-new" hidden>Start a new analysis</button>
+            <span id="research-elapsed" hidden></span>
+          </div>
+          <p id="research-progress" class="muted" role="status" aria-live="polite"></p>
+          <div id="research-result"></div>
+        </section>
+        <details class="workspace-disclosure report-disclosure">
+          <summary>Advanced report details</summary>
+          <div class="tabs-container">
+            <div class="tabs" role="tablist" aria-label="Report details">
+              <button role="tab" id="tab-evidence" aria-selected="true" aria-controls="details" data-tab="evidence">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                <span>Evidence</span>
+                <span id="evidence-count" class="counter-badge">0</span>
+              </button>
+              <button role="tab" id="tab-coverage" aria-selected="false" aria-controls="details" data-tab="coverage" tabindex="-1">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+                <span>Data coverage</span>
+                <span id="coverage-count" class="counter-badge">0</span>
+              </button>
+              <button role="tab" id="tab-sources" aria-selected="false" aria-controls="details" data-tab="sources" tabindex="-1">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+                <span>Sources & cutoff</span>
+                <span id="sources-count" class="counter-badge">0</span>
+              </button>
+              <button role="tab" id="tab-model" aria-selected="false" aria-controls="details" data-tab="model" tabindex="-1">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2" ry="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>
+                <span>Model & limitations</span>
+              </button>
+            </div>
+          </div>
 
-        <div class="empty-launch-grid">
-          <button type="button" class="launch-card spotlight-card" data-scenario="enhanced">
-            <div class="launch-card-top">
-              <span class="pill">ENHANCED</span>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="7" y1="17" x2="17" y2="7"/><polyline points="7 7 17 7 17 17"/></svg>
-            </div>
-            <strong>Full prediction + agents</strong>
-            <span>Radial risk gauge, CORE delta comparison, citations & dependency orbit.</span>
+          <section id="details" class="panel details" role="tabpanel" aria-labelledby="tab-evidence"></section>
+        </details>
+        <div class="report-actions">
+          <button id="inspect-json" class="secondary action-btn" type="button" title="Inspect formatted JSON">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+            <span>Inspect JSON</span>
           </button>
-          <button type="button" class="launch-card spotlight-card" data-scenario="scheduled">
-            <div class="launch-card-top">
-              <span class="pill warning">SCHEDULED</span>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="7" y1="17" x2="17" y2="7"/><polyline points="7 7 17 7 17 17"/></svg>
-            </div>
-            <strong>Scheduled cessation</strong>
-            <span>Official status precedence with verified ledger timeline & horizon check.</span>
+          <button id="copy-json" class="secondary action-btn" type="button" title="Copy report JSON to clipboard">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            <span>Copy JSON</span>
           </button>
-          <button type="button" class="launch-card spotlight-card" data-scenario="fallback">
-            <div class="launch-card-top">
-              <span class="pill neutral">FALLBACK</span>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="7" y1="17" x2="17" y2="7"/><polyline points="7 7 17 7 17 17"/></svg>
-            </div>
-            <strong>Explicit CORE fallback</strong>
-            <span>Transparent fallback reason, report-only evidence & partial census coverage.</span>
+          <button id="download" class="secondary action-btn" type="button" title="Download original FinalReport JSON">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span>Download JSON</span>
           </button>
         </div>
       </section>

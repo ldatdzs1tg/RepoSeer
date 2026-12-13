@@ -2346,3 +2346,41 @@ footer {
 .research-specialist { border: 1px solid var(--border); border-radius: 0.75rem; padding: 1rem; }
 .research-specialist h4, .research-specialist h5 { margin: 0.75rem 0 0.4rem; }
 .research-quote { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+
+.analysis-form h1 { font-size: clamp(1.35rem, 3vw, 1.9rem); line-height: 1.2; margin: 0 0 0.35rem; }
+.analysis-form .section-heading p { margin: 0; }
+.workspace-disclosure { margin-block: 0.75rem; }
+.workspace-disclosure > summary { cursor: pointer; width: fit-content; max-width: 100%; font-weight: 650; }
+.workspace-disclosure[open] > summary { margin-bottom: 0.75rem; }
+.analysis-form .form-footer { padding-bottom: 0; }
+.demo-bar { display: block; }
+.demo-bar .muted { margin-block: 0 0.5rem; }
+#pipeline-bar[data-state="idle"] { display: none; }
+#report .summary-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); }
+#report .summary-grid > .panel { min-width: 0; overflow-wrap: anywhere; }
+#report .summary-grid .impact { grid-column: auto; }
+#report .report-actions { margin-top: 1rem; }
+.report-disclosure .tabs { margin-top: 0.75rem; }
+.overview-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 0 1.5rem;
+  margin-block: 0.55rem;
+}
+.overview-facts .kv { align-items: flex-start; }
+.overview-facts .kv strong { overflow-wrap: anywhere; }
+.research-section > h3 { margin: 0 0 0.5rem; }
+.research-section p { margin-block: 0.45rem; }
+.research-section .workspace-disclosure:last-child { margin-bottom: 0; }
+.research-specialist { min-width: 0; overflow-wrap: anywhere; border-color: var(--line); }
+.research-specialist h4:first-child { margin-top: 0; }
+.research-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 0.75rem; margin-top: 0.85rem; }
+.research-finding { border-top: 1px solid var(--line); margin-top: 0.8rem; padding-top: 0.5rem; }
+.research-quote { margin: 0.6rem 0; padding-inline-start: 0.75rem; border-inline-start: 2px solid var(--line-strong); }
+.research-source-details { overflow-wrap: anywhere; }
+.research-source-details .kv { flex-wrap: wrap; }
+.research-source-details .kv strong { white-space: normal; overflow-wrap: anywhere; }
+.quality-summary { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.quality-groups h4 { margin: 0.7rem 0 0.25rem; }
+.quality-groups ul { padding-inline-start: 1.25rem; }

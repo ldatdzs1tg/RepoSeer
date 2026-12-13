@@ -26,17 +26,23 @@ Open **http://localhost:5173** (use this exact origin with the default backend
 configuration). Windows users can use `python` instead of `python3`; the backend
 command may be written on one line in PowerShell.
 
-Click **Load example** for CORE, ENHANCED, fallback, known cessation, scheduled
-cessation and no-score. Click **Analyze** with `synthetic-demo` to render the
-Quick Analysis report. Click **AI-assisted Analysis** below the report to run
-the three specialists from the replay. The initial report stays visible while
-research runs. The demo needs no local dataset. Its synthetic model is only for
-software integration.
+Enter a PyPI package and click **Analyze**. Open **Advanced options** for the
+analysis mode, purpose, UTC cutoff, PyPI mapping, and dependency impact.
+GitHub repository URLs require a verified package mapping.
 
-For real prepared inputs, replace `--input-bundle` and `--model`. For current
-network collection, remove `--input-bundle` and add `--live`. A GitHub URL needs
-an independently verified package mapping; use the optional PyPI mapping field
-to select its package. Missing historical proof can correctly return no-score.
+**Demo examples** lists the reports offered by the connected server. The offline
+command above also enables **Use synthetic-demo package**. Choose that preset,
+then click **Analyze** to run the prepared synthetic Quick Analysis.
+
+The Quick Analysis report shows package observations, prediction or the reason
+it is unavailable, data quality, and specialist readiness. Choose **Run
+AI-assisted Analysis** to review the evidence. The Quick report remains visible
+while the separate job runs. Research shows outcomes, grounded quotes, scope,
+observation dates, gaps, and limitations. Use **Reconnect to analysis** if
+polling is interrupted.
+
+For real prepared inputs, replace the input bundle and model options. For current
+network collection, remove the input bundle option and add `--live`.
 Live LLM requests additionally require server-side `--agent-live`, the functional
 extra and provider configuration described in the orchestrator guide. The browser
 submits a separate research job using the completed quick job ID.
@@ -54,10 +60,13 @@ Files to edit:
   nodes, and citation links allow HTTP(S) only.
 - `config.js`: backend URL.
 
-The UI displays queued/running/complete/failed job states without invented stage
-percentages. Predictions appear only for `result_status=predicted`. Official
-status and no-score never receive a numeric risk. Unknown coverage counts remain
-unknown; dependency impact has its own panel. Export JSON downloads the original
-FinalReport, not a transformed UI view. API jobs are ephemeral and retained only
-for the latest 32 results; orchestrator reports persist in the configured data
-directory. Reloading the page starts a fresh UI session.
+Session history retains up to eight reports in memory. Selecting a previous
+report restores its overview, readiness, and available research. If its research
+job is still pending, the page resumes polling the same job ID. The server can
+expire a job while its report is still visible in history. Reloading clears UI
+history.
+
+**Inspect JSON**, **Copy JSON**, and **Download JSON** use the original
+FinalReport. **Download research JSON** exports the supplemental API result,
+including citation provenance. Reports and research data are kept out of browser
+persistent storage.
