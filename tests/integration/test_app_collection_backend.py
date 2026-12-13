@@ -8,6 +8,8 @@ import pytest
 from tests.integration.test_external_crawl_pipeline import HTML
 from tests.unit.processing.test_normalization import activity_raw, repository_raw
 
+from reposeer.agents import MultiAgentCoordinator
+from reposeer.agents.provider import ResearchDraft, ResearchInsightDraft
 from reposeer.analysis.application import ApplicationOrchestrator
 from reposeer.analysis.application_inputs import AnalysisInputError, AnalyzeRequest
 from reposeer.analysis.collection_backend import CollectionAnalysisBackend
@@ -31,8 +33,10 @@ def acquisition(tmp_path):
     def handler(request):
         calls.append(request)
         if request.url.host == 'pypi.org':
-            return httpx.Response(200, json={'info': {'name': 'synthetic-demo', 'description': 'A Python toolkit for offline processing.', 'project_urls': {
-                'Home' if options['unmapped'] else 'Source': 'https://github.com/synthetic/demo'}}})
+            info = {'name': 'synthetic-demo', 'description': 'A Python toolkit for offline processing.',
+                    'project_urls': {'Home' if options['unmapped'] else 'Source': 'https://github.com/synthetic/demo'}}
+            info.update(options.get('pypi_info', {}))
+            return httpx.Response(200, json={'info': info, 'releases': {'1.0': []}})
         if request.url.host == 'api.github.com':
             parts = request.url.path.split('/')
             if len(parts) == 4:
@@ -44,7 +48,9 @@ def acquisition(tmp_path):
                 if options['excluded']:
                     payload['fork'] = True
                 return httpx.Response(200, json=payload)
-            return httpx.Response(200, json=[activity_raw({'pulls': 'pull_requests'}.get(parts[4], parts[4])).payload])
+            group = {'pulls': 'pull_requests'}.get(parts[4], parts[4])
+            overrides = options.get('activity', {}).get(group, [{}])
+            return httpx.Response(200, json=[activity_raw(group, **changes).payload for changes in overrides])
         if request.url.host == 'hn.algolia.com':
             return httpx.Response(200, json={'hits': [{'objectID': '42', 'title': 'Synthetic package guide',
                 'url': 'https://blog.example/synthetic-demo', 'created_at': '2026-09-01T00:00:00Z'}], 'nbPages': 1})
@@ -155,11 +161,11 @@ def test_live_external_context_does_not_certify_a_complete_source_census(acquisi
 
 
 def test_quick_with_unresolved_mapping_uses_exact_pypi_description_for_research(acquisition):
-    from reposeer.agents import MultiAgentCoordinator
-    from reposeer.agents.provider import ResearchDraft, ResearchInsightDraft
-
     backend, calls, _, options = acquisition
     options['unmapped'] = True
+    options['pypi_info'] = {
+        'description': 'A Python toolkit for offline processing with an integration for NumPy.',
+    }
     received = []
 
     class FakeLLM:
@@ -168,8 +174,8 @@ def test_quick_with_unresolved_mapping_uses_exact_pypi_description_for_research(
         def research(self, request):
             received.append(request)
             return ResearchDraft(insights=[ResearchInsightDraft(
-                source_ref=request.description_source_refs[0],
-                supporting_quote=request.package_description,
+                source_ref=request.candidates[0].source_ref,
+                supporting_quote=request.candidates[0].text_excerpt,
                 statement='The package description describes offline processing.',
                 limitation='Only the supplied package description was examined.',
             )], information_gaps=[], enrichment_suggestions=[])
@@ -188,10 +194,82 @@ def test_quick_with_unresolved_mapping_uses_exact_pypi_description_for_research(
     assert session.bundle is None and session.package.source.source_url == 'https://pypi.org/pypi/synthetic-demo/json'
     assert not received and [row.url.host for row in calls] == ['pypi.org']
     result = runtime.analyze_research(session)
-    assert len(received) == result['provider_calls'] == 2
-    assert all(row.research_questions and row.repo_id is None for row in received)
-    assert all(row.package_description == session.package.description for row in received)
-    assert all(row.description_source_refs == [session.package.source.source_id] for row in received)
-    assert any(row['error_code'] == 'no_usable_text' for row in result['specialists'])
-    assert len(result['report_evidence']) == 2
+    assert session.package.release_count == 1
+    assert len(received) == result['provider_calls'] == 1
+    child = received[0]
+    assert child.agent_kind == 'functional_trend_demand' and child.research_questions and child.repo_id is None
+    assert child.package_description is None and child.description_source_refs == []
+    assert child.candidates[0].text_excerpt == session.package.description
+    assert [row['reason_code'] for row in result['routing']] == ['no_relevant_evidence', 'ready', 'no_relevant_evidence']
+    assert sum(row['error_code'] == 'no_usable_text' for row in result['specialists']) == 2
+    assert result['grounding'][0]['temporal_state'] == 'after_cutoff'
+    assert result['sources'][0]['text_field'] == 'info.description'
+    assert result['sources'][0]['raw_record_ids'] == session.package.source.raw_record_ids
+    assert result['sources'][0]['context_scope'] == 'package'
+    assert result['report_evidence'] == []
     assert [row.url.host for row in calls] == ['pypi.org']
+
+
+def test_live_quick_reuses_verified_native_fields_and_keeps_quotes_research_only(acquisition):
+    backend, calls, _, options = acquisition
+    start = 'Diagnostic details. ' * 160
+    maintenance = 'Support policy: security fixes only for version 1.'
+    migration = 'Can we migrate to pandas for tabular processing?'
+    options['pypi_info'] = {'description': '[![Build](https://example.org/badge)](https://example.org/build)',
+                            'summary': 'Processes large offline data tables.'}
+    options['activity'] = {
+        'issues': [
+            {'id': 1000, 'number': 1, 'body': start + maintenance, 'html_url': 'https://github.com/synthetic/demo/issues/1'},
+            {'id': 1001, 'number': 2, 'body': migration, 'html_url': 'https://github.com/synthetic/demo/issues/2'},
+            {'id': 1002, 'number': 3, 'body': 'This maintainer has resigned.', 'html_url': 'https://github.com/other/repo/issues/3'},
+            {'id': 1003, 'number': 4, 'body': migration, 'html_url': 'https://github.com/synthetic/demo/issues/4'},
+            {'id': 1004, 'number': 5, 'body': 'The project is unmaintained.',
+             'html_url': 'https://github.com/synthetic/demo/issues/../../../other/repo/issues/5'},
+        ],
+        'pull_requests': [{'title': 'Fix test', 'body': 'Discussed compatibility with version 2.'}],
+        'commits': [{'commit': {'message': 'Warn about end of support for version 1.', 'committer': {'date': '2024-01-01T00:00:00Z'}}}],
+        'releases': [{'name': 'Maintenance policy update', 'body': 'The maintainer stepped down.'}],
+    }
+    received = []
+
+    class FakeLLM:
+        model_id = 'test-only'
+
+        def research(self, request):
+            received.append(request)
+            candidate = next((row for row in request.candidates if maintenance in row.text_excerpt), request.candidates[0])
+            return ResearchDraft(insights=[
+                ResearchInsightDraft(source_ref=candidate.source_ref,
+                    supporting_quote=maintenance if maintenance in candidate.text_excerpt else candidate.text_excerpt,
+                    statement='The supplied source describes this context.', limitation='One source is available.'),
+                ResearchInsightDraft(source_ref='foreign-source', supporting_quote=candidate.text_excerpt,
+                    statement='This reference is outside the handoff.', limitation='Synthetic invalid citation.'),
+            ], information_gaps=[], enrichment_suggestions=[])
+
+    runtime = ApplicationOrchestrator(backend, clock=lambda: NOW,
+        agent_factory=lambda: MultiAgentCoordinator(FakeLLM(), execution_mode='replay', clock=lambda: NOW))
+    session = runtime.analyze_quick('synthetic-demo', cutoff_at='2026-10-01T00:00:00.000Z')
+    before, call_count = session.report.model_dump(), len(calls)
+    assert session.report.result_status == 'mapping_history_unverified' and not received
+    assert not session.bundle.mapping_evidence
+    result = runtime.analyze_research(session)
+    assert result['provider_calls'] == len(received) == 3
+    assert session.report.model_dump() == before and len(calls) == call_count
+    assert result['report_evidence'] == [] and len(result['grounding']) == 3
+    assert all(row['temporal_state'] == 'after_cutoff' for row in result['grounding'])
+    assert all(row['should_run'] and row['selected_source_count'] <= 3 and row['selected_text_chars'] <= 6000
+               for row in result['routing'])
+    assert all(len(item.text_excerpt) <= 2000 for child in received for item in child.candidates)
+    assert sum(item.text_excerpt == migration for child in received for item in child.candidates) == 1
+    assert all('other/repo' not in str(row) for row in result['sources'])
+    receipt = next(row for row in result['grounding'] if row['supporting_quote'] == maintenance)
+    locator = next(row for row in result['sources'] if row['source_id'] == receipt['source_ref'])
+    excerpt = next(row.text_excerpt for child in received for row in child.candidates if row.source_ref == locator['source_id'])
+    offset = locator['text_start_offset']
+    assert offset > 0 and (start + maintenance)[offset:offset + len(excerpt)] == excerpt
+    assert locator['text_field'] == 'body' and locator['text_truncated']
+    assert locator['source_record_id'] == 'issue:1000' and locator['raw_record_ids']
+    assert locator['context_scope'] == 'repository'
+    assert locator['source_url'] == 'https://github.com/synthetic/demo/issues/1'
+    assert locator['provenance_url'] == receipt['source_url'] == 'https://api.github.com/repos/synthetic/demo/issues'
+    assert any(row['text_field'] == 'info.summary' for row in result['sources'])

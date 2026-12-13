@@ -81,8 +81,14 @@ and `timings` separately from its T-021 report. Submit JSON `{}` to
 `parent_id`, `source: "research"` and the job status. Poll the same GET endpoint
 with the child ID. A completed research job includes a supplemental `research`
 object with execution states, grounded insights, gaps, suggestions and sanitized
-diagnostics. The parent report is immutable. Repeated submissions reuse the same
-child while the session is retained. Mock and unfinished jobs return `409`.
+diagnostics. Its `routing` entries include the decision (`ready`,
+`no_relevant_evidence` or `no_usable_text`), selected candidates and context size
+per specialist. `sources` can include the native display URL, canonical provenance
+URL, raw IDs, field offsets, scope and observation times. The API reports
+`preparation_duration_ms` and records the versioned routing audit in the research
+artifact. Research uses supplied text without additional collection.
+The parent report is immutable. Repeated submissions reuse the same child while
+the session is retained. Mock and unfinished jobs return `409`.
 
 ## Failure and execution boundaries
 

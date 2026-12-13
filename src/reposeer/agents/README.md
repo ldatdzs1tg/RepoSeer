@@ -270,7 +270,7 @@ Optional `parse_failure` distinguishes `invalid_json`, `schema_validation_failed
 unknown field names are redacted. Messages, inputs and response bodies are never stored.
 The general `invalid_structured_output` code remains compatible with earlier results.
 
-## Prompt design v0.2.2
+## Prompt design v0.2.3
 
 [`prompts.py`](prompts.py) combines common evidence-analysis, temporal, authority and
 injection-resistance instructions with one of the three specialist rubrics and a
@@ -278,7 +278,17 @@ separate research or strict-extraction task. The bounded reviewer gets common/re
 instructions only, without a fourth specialist role. Both live transports use the
 same pure builder; package/source JSON stays in the user message.
 
-Research v0.2.2 limits insights, gaps and suggestions to three each and requires verbatim contiguous quotes from the supplied excerpt,
+The application routes validated PyPI and mapped GitHub text already collected
+during Quick Analysis, alongside relevant reviewed external text if supplied.
+Maintenance takes lifecycle or support text, Functional takes capability or
+use-case text, and Alternatives takes explicit comparison, compatibility,
+replacement or migration text. Missing text skips the specialist. Up to three
+texts of 2,000 characters each fit in one handoff, including a separately supplied
+description. Automatic requests retain field offsets and observation times.
+Repository scope and late observations stay visible in supplemental research.
+Prepared T-024 requests retain their existing IDs and content for replay.
+
+Research v0.2.3 limits insights, gaps and suggestions to three each and requires verbatim contiguous quotes from the supplied excerpt,
 including Unicode and whitespace, and one concise ResearchDraft with all required fields.
 Exact substring/schema validators remain authoritative; the prompt cannot guarantee
 model compliance, and no automatic repair or retry is performed.
@@ -291,7 +301,7 @@ identify the precise gap, why it matters, and a focused D03/D04/D05 enrichment a
 Strict instructions cover the allowed signal types, exact quotes, null unknown dates,
 and provisional use without bypassing D06 gates. They do not replace code validation.
 
-`prompt_version="0.2.2"` identifies the runtime instruction revision. Contract and replay
+`prompt_version="0.2.3"` identifies the runtime instruction revision. Contract and replay
 schemas stay `0.1.0`. Replay keeps stored content and does not regenerate responses or
 prove they were produced by v2. Fake-client/replay tests check composition, schema,
 grounding and promotion behavior, **not live model quality or improvement over v1**.

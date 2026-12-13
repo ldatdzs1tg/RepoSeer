@@ -138,16 +138,26 @@ reviewed `CoreFeaturePackage`; structural validation does not authenticate its h
 ## Quick Analysis and research
 
 `analyze_quick()` creates an internal session containing the validated report,
-available CORE inputs and bounded package context. It runs without an LLM or
-external collection. The session can preserve validated PyPI metadata even when
-GitHub mapping or CORE features fail, with the no-score reason and coverage visible.
+available CORE inputs and bounded research excerpts. Current collection reuses its
+validated PyPI description or summary and verified GitHub repository description,
+issue and PR titles and bodies, release names and bodies, and commit messages.
+PyPI context can survive missing GitHub mapping or CORE features. The session
+retains excerpts, source provenance and field offsets without the raw payloads.
 
-`analyze_research(session)` converts report gaps into specialist questions and
-routes relevant saved text by topic. PyPI descriptions retain their actual
-observation provenance. Research uses the existing run ID, preserves the initial
-report, and keeps suggestions as proposed investigations. It does not fetch more
-evidence. `analyze_repository()` remains the synchronous CLI entry point for
-explicitly requested stages and replay.
+Research pairs actionable gaps with text already supplied by Quick Analysis or a
+reviewed bundle. Maintenance requires lifecycle or support text. Functional
+research requires meaningful descriptions or technical discussions. Alternatives
+requires explicit comparison, compatibility, replacement or migration context.
+Each specialist receives up to three deduplicated, contiguous excerpts of up to
+2,000 characters each. Empty specialists skip provider calls. A wholly empty
+session also skips provider initialization.
+
+Native observations carry actual retrieval time and mapped repository excerpts
+keep repository scope. Post-cutoff observations are available for supplemental
+research. Findings without exact T-021 lineage stay in D07 with field locators.
+Research preserves the initial report, and enrichment suggestions are plans.
+It performs no additional collection. The synchronous CLI and prepared replay
+keep their existing entry points.
 
 Model A still requires an approved artifact and compatible inference policy.
 The separately named 12-month release-inactivity outcome concerns PyPI versions.
@@ -167,8 +177,8 @@ specialists. Truncation/omission counters remain in the D07 input audit. Run ide
 is assigned by the application, while specialist request IDs remain replayable.
 Returned identities, original request/response pairs, source revisions, content hashes,
 quotes and offsets are rechecked before projection to T-021 evidence. Research findings
-need an exact source representation, such as an observed PyPI description, a retained document or a bound D06 passage.
-Unresolved findings are omitted with an explicit limitation; no source is invented.
+need an exact source representation such as a retained document or bound D06 passage.
+Field-level D07 findings retain their original locator when projection is unavailable.
 
 All projected D07 findings use `report_only`. Processing assignments do not become a
 verified unique-document census or a D08 denominator. FinalReport agent coverage keeps

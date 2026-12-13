@@ -510,7 +510,7 @@ def test_application_research_routes_relevant_documents_by_topic_with_bounds(bun
     bundle.agents = None
     bundle.external = bundle.external.model_copy(update={'documents': documents})
     request = agent_request(bundle, session.analysis_run_id, report=session.report,
-                            gaps=assess_data_gaps(session.report, None))
+                            gaps=assess_data_gaps(session.report, None, bundle))
     assert [len(row.candidates) for row in request.research_requests] == [1, 1, 1]
     assert [row.candidates[0].source_url for row in request.research_requests] == [
         f'https://example.test/source/{index}' for index in range(3)]

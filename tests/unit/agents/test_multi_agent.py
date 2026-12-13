@@ -188,7 +188,7 @@ def test_three_specialists_grounded_replay_is_deterministic_and_preserves_inputs
     assert request.model_dump_json() == before
     assert result.execution_mode == 'replay' and result.overall_status == 'complete'
     assert result.provider_calls == 3 and result.model_version == 'synthetic-replay-only'
-    assert result.prompt_version == PROMPT_VERSION == '0.2.2'
+    assert result.prompt_version == PROMPT_VERSION == '0.2.3'
     assert result.schema_version == '0.1.0'
     assert result.strict_responses == result.validated_signal_candidates == []
     assert [r.agent_kind for r in result.research_responses] == list(SPECIALISTS)
@@ -382,7 +382,7 @@ def test_strict_offsets_are_built_from_sources_and_untrusted_receipts_stay_repor
     result = run(request, FakeProvider(ReplayBundle.model_validate(bundle)))
     response = result.strict_responses[0]
     assert validate_agent_pair(request.strict_requests[0], response) == response
-    assert response.prompt_version == '0.2.2' and response.schema_version == '0.1.0'
+    assert response.prompt_version == '0.2.3' and response.schema_version == '0.1.0'
     citation = response.signals[0].citations[0]
     assert citation.start_offset == 254 and citation.end_offset == 254 + len(citation.quote)
     candidate = result.validated_signal_candidates[0]
@@ -685,7 +685,7 @@ def test_prompt_v2_composes_common_role_and_distinct_tasks_for_exactly_three_spe
         'functional_trend_demand': 'Functional Trend & Demand',
         'alternatives_migration': 'Alternatives & Migration',
     }
-    assert PROMPT_VERSION == prompts.PROMPT_VERSION == '0.2.2'
+    assert PROMPT_VERSION == prompts.PROMPT_VERSION == '0.2.3'
     assert set(prompts.ROLE_PROMPTS) == set(SPECIALISTS) == set(SIGNAL_TYPES)
     research = ' '.join(prompts.RESEARCH_TASK_PROMPT.split())
     assert '<exact_quote_requirements>' in research
@@ -820,7 +820,7 @@ def test_scheduled_support_replay_retains_future_plan_as_provisional_status_lead
     signal = response.signals[0]
     assert signal.announced_at <= response.cutoff_at < signal.effective_at
     assert signal.proposed_use == 'status_candidate'
-    assert response.prompt_version == '0.2.2' and response.schema_version == '0.1.0'
+    assert response.prompt_version == '0.2.3' and response.schema_version == '0.1.0'
     assert result.validated_signal_candidates[0].disposition == 'report_only'
     assert result.validated_signal_candidates[0].e2_eligible is False
     assert 'official_status' not in result.model_dump()
@@ -1435,7 +1435,7 @@ def test_cli_trace_metadata_flows_through_existing_diagnostics_only(trace_direct
     assert len(result.research_grounding) == 3
     assert all(d.trace_status == 'stored' and Path(d.trace_file).exists() for d in result.provider_call_diagnostics)
     assert 'raw_output_text' not in result.model_dump_json()
-    assert result.prompt_version == '0.2.2' and result.schema_version == '0.1.0'
+    assert result.prompt_version == '0.2.3' and result.schema_version == '0.1.0'
 
 
 def test_compact_refuses_existing_audit_and_duplicate_plan_keys(tmp_path):

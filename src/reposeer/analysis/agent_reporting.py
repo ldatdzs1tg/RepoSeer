@@ -1,11 +1,28 @@
 """Project grounded D07 output to report-only T-021 evidence; never promote E2 events."""
 
-import re
+from itertools import chain
 
 from reposeer.agents import MultiAgentRunRequest, MultiAgentRunResult
-from reposeer.agents.intake import SPECIALISTS, IntakeSummary, request_id_for
-from reposeer.analysis.application_inputs import AnalysisBundle, PackageContext
+from reposeer.agents.intake import ROUTES, SPECIALISTS, IntakeSummary, request_id_for
+from reposeer.agents.orchestrator import (
+    ResearchRoutingAudit,
+    ResearchSourceLocator,
+    SpecialistRoutingDecision,
+    bound_research_request,
+)
+from reposeer.analysis.application_inputs import (
+    AnalysisBundle,
+    AnalysisSession,
+    PackageContext,
+    ResearchEvidence,
+)
 from reposeer.analysis.data_gaps import DataGap
+from reposeer.analysis.research_evidence import (
+    external_evidence,
+    pypi_evidence,
+    select_evidence,
+    usable_candidate,
+)
 from reposeer.contracts.analysis import (
     AgentProvenance,
     AnalysisCoverage,
@@ -26,76 +43,116 @@ CONTEXTS = {'package_specific': 'direct_package', 'function_level': 'same_functi
 KINDS = dict(zip(SPECIALISTS, ('maintenance', 'functional_demand', 'migration'), strict=True))
 
 
-TOPICS = {
-    'maintenance': r'\b(?:maintain(?:er|ers|ed|ing|ance)?|deprecat\w*|end.of.support|release notes|changelog|support policy)\b',
-    'functional': r'\b(?:documentation|guide|tutorial|workflow|capabilit\w*|use cases?|reference)\b',
-    'alternatives': r'\b(?:alternativ\w*|migrat\w*|compar\w*|replac\w*|compatib\w*)\b',
-}
+def session_evidence(session: AnalysisSession) -> tuple[ResearchEvidence, ...]:
+    if session.bundle and session.bundle.agents is not None:
+        return ()  # Prepared handoff retains the original candidates and IDs.
+    report = session.report
+    repo_id = report.mapping.repo_id if report.mapping else None
+    local = tuple(item for item in session.research_evidence if item.package_id == report.package_id
+                  and (item.repo_id is None or item.repo_id == repo_id))
+    package = session.package
+    fallback = (pypi_evidence(package) if package and package.package_id == report.package_id
+                and not any(item.native_record_type == 'pypi' for item in local) else ())
+    return select_evidence(chain(local, fallback, external_evidence(session.bundle.external if session.bundle else None)))
 
 
 def agent_request(bundle: AnalysisBundle | None, analysis_run_id: str, *,
                   report: FinalReport | None = None, package: PackageContext | None = None,
-                  gaps: list[DataGap] | None = None) -> MultiAgentRunRequest:
+                  gaps: list[DataGap] | None = None,
+                  selected: tuple[ResearchEvidence, ...] | None = None) -> MultiAgentRunRequest:
     if bundle and bundle.agents is not None:
         data = bundle.agents.model_dump()
         data['analysis_run_id'] = analysis_run_id
         for lane in ('research_requests', 'strict_requests'):
             for child in data[lane]:
                 child['analysis_run_id'] = analysis_run_id
-                if lane == 'research_requests' and gaps is not None:
-                    questions = [gap.research_question for gap in gaps if gap.suggested_specialist == child['agent_kind']
-                                 and gap.research_question]
-                    child['research_questions'] = list(dict.fromkeys(child['research_questions'] + questions))[:10]
         return MultiAgentRunRequest.model_validate(data)
+
     core = bundle.core if bundle else None
     subject = report.package_id if report else core.snapshot.package_id
     cutoff = report.cutoff_at if report else core.snapshot.cutoff_at
     mapping = report.mapping if report else core.mapping
-    documents = [document for document in (bundle.external.documents if bundle and bundle.external else [])
-                 if document.relevance.decision == 'relevant' and document.article.content_text]
-    candidates = []
-    for document in documents[:50]:
-        text = document.article.content_text
-        hints = f'{document.query_intent} {document.article.title or ""} {text[:2000]}'
-        topics = {topic for topic, pattern in TOPICS.items() if re.search(pattern, hints, re.I)}
-        candidates.append((ResearchCandidate(
+    external = bundle.external if bundle else None
+    legacy = report is None and gaps is None and selected is None
+    if legacy:
+        documents = [document for document in (external.documents if external else ())
+                     if document.relevance.decision == 'relevant' and document.article.content_text]
+        candidates = [ResearchCandidate(
             candidate_id=document.source_id, source_ref=document.source_id,
             source_url=document.article.canonical_url, source_kind='external',
-            relevance_status='relevant', topic_hint=None, text_excerpt=text[:10000],
+            relevance_status='relevant', topic_hint=None, text_excerpt=document.article.content_text[:10000],
             published_at=document.article.published_at, available_at=document.article.content_available_at,
             fetched_at=document.article.provenance.retrieved_at,
-        ), topics, len(text)))
-    requests, retained = [], {}
-    for kind, topic in zip(SPECIALISTS, TOPICS, strict=True):
-        if gaps is None:  # Existing synchronous CLI and replay handoffs.
-            selected = [(candidate, length) for candidate, _, length in candidates]
-        else:
-            selected = [(candidate.model_copy(update={'topic_hint': topic, 'text_excerpt': candidate.text_excerpt[:2000]}), length)
-                        for candidate, topics, length in candidates if topic in topics][:3]
-        retained.update({candidate.source_ref: length > len(candidate.text_excerpt) for candidate, length in selected})
-        description = package.description if package and (
-            topic != 'maintenance' or bool(selected) or package.release_count or re.search(
-                TOPICS['maintenance'], package.description or '', re.I)) else None
+        ) for document in documents[:50]]
+        by_kind = dict.fromkeys(SPECIALISTS, candidates)
+        seen = len(documents)
+        truncated = sum(len(row.article.content_text) > 10000 for row in documents[:50])
+    else:
+        if selected is None:
+            selected = select_evidence(chain(pypi_evidence(package) if package else (), external_evidence(external)))
+        by_kind = {kind: [item.candidate() for item in selected if item.topic_hint == ROUTES[kind][0]]
+                   for kind in SPECIALISTS}
+        seen = len({item.source_ref for item in selected})
+        truncated = len({item.source_ref for item in selected if item.text_truncated})
+    requests = []
+    for kind, candidates in by_kind.items():
+        refs = {item.source_ref for item in candidates}
+        questions = [gap.research_question for gap in gaps or () if gap.suggested_specialist == kind
+                     and gap.research_question and refs.intersection(gap.source_refs)]
+        repository_refs = [item.source_ref for item in selected or ()
+                           if item.source_ref in refs and item.context_scope == 'repository']
+        if repository_refs:
+            questions.append('Which conclusions apply only to the repository? Repository-level sources: '
+                             + ', '.join(dict.fromkeys(repository_refs)))
         requests.append(ResearchHandoffRequest(
             schema_version='0.1.0', record_type='specialist_research_request',
             analysis_run_id=analysis_run_id, request_id=request_id_for(analysis_run_id, kind),
             agent_kind=kind, package_id=subject, repo_id=mapping.repo_id if mapping else None,
-            cutoff_at=cutoff, package_description=description,
-            description_source_refs=[package.source.source_id] if description else [],
-            candidates=[candidate for candidate, _ in selected],
-            research_questions=[gap.research_question for gap in gaps or []
-                                if gap.suggested_specialist == kind and gap.research_question],
+            cutoff_at=cutoff, package_description=None, description_source_refs=[],
+            candidates=candidates, research_questions=questions,
         ))
+    retained = len({item.source_ref for child in requests for item in child.candidates})
     return MultiAgentRunRequest(
         schema_version='0.1.0', record_type='multi_agent_run_request',
         analysis_run_id=analysis_run_id, package_id=subject, cutoff_at=cutoff,
         research_requests=requests, strict_requests=[],
-        intake_summary=IntakeSummary(
-            records_seen=len(documents), accepted_candidates=len(documents),
-            retained_candidates=len(retained), omitted_candidates=len(documents) - len(retained),
-            truncated_excerpts=sum(retained.values()) + int(bool(package and package.description_truncated)),
-        ),
+        intake_summary=IntakeSummary(records_seen=seen, accepted_candidates=seen,
+            retained_candidates=retained, omitted_candidates=seen - retained, truncated_excerpts=truncated),
     )
+
+
+def research_routing(request: MultiAgentRunRequest, selected: tuple[ResearchEvidence, ...], *,
+                     max_sources: int = 3, max_chars: int = 2000) -> ResearchRoutingAudit:
+    by_kind = {child.agent_kind: child for child in request.research_requests}
+    has_text = any((child.package_description or '').strip() or any(usable_candidate(row) for row in child.candidates)
+                   for child in by_kind.values())
+    routing = []
+    for kind in SPECIALISTS:
+        original = by_kind.get(kind)
+        child = bound_research_request(original, max_sources, max_chars, count_description=True) if original else None
+        candidates = [row for row in child.candidates if usable_candidate(row)] if child else []
+        description = child.package_description if child and child.package_description else ''
+        refs = list(dict.fromkeys([row.source_ref for row in candidates]
+                                  + (child.description_source_refs if description.strip() else [])))
+        routing.append(SpecialistRoutingDecision(agent_kind=kind, should_run=bool(refs),
+            reason_code='ready' if refs else 'no_relevant_evidence' if has_text else 'no_usable_text',
+            selected_candidate_ids=[row.candidate_id for row in candidates],
+            selected_source_refs=refs, selected_source_count=len(refs),
+            selected_text_chars=sum(len(row.text_excerpt) for row in candidates) + len(description)))
+    locators = [
+        ResearchSourceLocator(
+            agent_kind=decision.agent_kind, source_id=item.source_ref, source_url=item.display_url or item.source.source_url,
+            provenance_url=item.source.source_url, raw_record_ids=item.source.raw_record_ids,
+            source_record_id=item.source.source_record_id, revision=item.source.revision or item.source.content_sha256,
+            text_field=item.text_field, text_start_offset=item.text_start_offset,
+            text_truncated=item.text_truncated or len(item.text_excerpt) > max_chars,
+            context_scope=item.context_scope, native_record_type=item.native_record_type,
+            retrieved_at=item.source.retrieved_at, available_at=item.available_at,
+        )
+        for decision in routing for item in selected
+        if item.topic_hint == ROUTES[decision.agent_kind][0] and item.source_ref in decision.selected_source_refs
+    ]
+    return ResearchRoutingAudit(routing=routing, sources=locators)
 
 
 def report_agent_output(bundle: AnalysisBundle | None, request: MultiAgentRunRequest,

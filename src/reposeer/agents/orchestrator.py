@@ -167,6 +167,39 @@ class CoverageSummary(ContractModel):
     intake: IntakeSummary | None
 
 
+class SpecialistRoutingDecision(ContractModel):
+    agent_kind: Specialist
+    should_run: bool
+    reason_code: Literal['ready', 'no_relevant_evidence', 'no_usable_text']
+    selected_candidate_ids: list[NonEmpty]
+    selected_source_refs: list[NonEmpty]
+    selected_source_count: Count
+    selected_text_chars: Count
+
+
+class ResearchSourceLocator(ContractModel):
+    agent_kind: Specialist
+    source_id: NonEmpty
+    source_url: HttpUrl
+    provenance_url: HttpUrl
+    raw_record_ids: list[NonEmpty]
+    source_record_id: str | None
+    revision: str | None
+    text_field: NonEmpty
+    text_start_offset: Count
+    text_truncated: bool
+    context_scope: Literal['package', 'repository', 'external']
+    native_record_type: NonEmpty
+    retrieved_at: UtcTimestamp
+    available_at: UtcTimestamp | None
+
+
+class ResearchRoutingAudit(ContractModel):
+    schema_version: Literal['0.1.0'] = '0.1.0'
+    routing: list[SpecialistRoutingDecision]
+    sources: list[ResearchSourceLocator]
+
+
 class MultiAgentRunResult(ContractModel):
     schema_version: Literal['0.1.0']
     record_type: Literal['multi_agent_run_result']
@@ -194,6 +227,7 @@ class MultiAgentRunResult(ContractModel):
     coverage_summary: CoverageSummary
     limitations: list[NonEmpty]
     provider_call_diagnostics: list[ProviderCallDiagnostic] = Field(default_factory=list)
+    research_routing: ResearchRoutingAudit | None = None
 
 
 def _canonical(value) -> str:
@@ -244,6 +278,50 @@ def _temporal(versions, cutoff):
     return 'as_of_not_independently_verified'
 
 
+def bound_research_request(child: ResearchHandoffRequest, max_sources: int,
+                           max_chars: int, *, count_description: bool = False) -> ResearchHandoffRequest:
+    ordered = sorted(child.candidates, key=lambda candidate: (
+        candidate.topic_hint != ROUTES[child.agent_kind][0], candidate.source_ref, candidate.candidate_id))
+    has_description = bool(child.package_description and child.package_description.strip())
+    limit = max_sources - int(count_description and has_description)
+    return ResearchHandoffRequest.model_validate(dict(
+        child.model_dump(),
+        candidates=[dict(candidate.model_dump(), text_excerpt=candidate.text_excerpt[:max_chars]
+                         if candidate.text_excerpt is not None else None) for candidate in ordered[:limit]],
+        package_description=child.package_description[:max_chars] if child.package_description else None,
+    ))
+
+
+def validate_research_grounding(request: MultiAgentRunRequest, result: MultiAgentRunResult,
+                                max_sources: int, max_chars: int) -> None:
+    """Verify supplemental findings against the exact bounded child handoff."""
+    requests = {child.request_id: bound_research_request(child, max_sources, max_chars, count_description=True)
+                for child in request.research_requests}
+    receipts = {(receipt.request_id, receipt.insight_id): receipt for receipt in result.research_grounding}
+    if len(receipts) != len(result.research_grounding):
+        raise ValueError('duplicate_research_grounding')
+    for response in result.research_responses:
+        child = requests.get(response.request_id)
+        if child is None:
+            if response.insights:
+                raise ValueError('agent_research_request_missing')
+            continue
+        validate_research_handoff_pair(child, response)
+        sources = _research_sources(child)
+        for insight in response.insights:
+            receipt = receipts.pop((response.request_id, insight.insight_id), None)
+            if receipt is None or receipt.agent_kind != child.agent_kind or insight.source_refs != [receipt.source_ref]:
+                raise ValueError('invalid_research_grounding')
+            versions = sources.get(receipt.source_ref, [])
+            if not any(text and receipt.supporting_quote in text and receipt.available_at == date
+                       and receipt.source_url == url for text, date, url in versions):
+                raise ValueError('invalid_research_quote')
+            if receipt.temporal_state != _temporal(versions, request.cutoff_at):
+                raise ValueError('invalid_research_temporal_state')
+    if receipts:
+        raise ValueError('unmatched_research_grounding')
+
+
 class MultiAgentCoordinator:
     def __init__(self, llm: SpecialistLLM | None, *, execution_mode: Literal['live', 'replay'],
                  d06_verifier: D06ReceiptVerifier | None = None,
@@ -266,12 +344,15 @@ class MultiAgentCoordinator:
         self.max_candidates = max_candidates_per_agent
         self.max_excerpt, self.max_output_items = max_excerpt_chars, max_output_items
 
+    @property
+    def research_context_limits(self) -> tuple[int, int]:
+        return min(self.max_candidates, 3), min(self.max_excerpt, 2000)
+
     def analyze_research(self, request: MultiAgentRunRequest) -> MultiAgentRunResult:
         coordinator = copy(self)
         coordinator.max_llm_calls = min(self.max_llm_calls, 3)
         coordinator.max_review_calls = 0
-        coordinator.max_candidates = min(self.max_candidates, 3)
-        coordinator.max_excerpt = min(self.max_excerpt, 2000)
+        coordinator.max_candidates, coordinator.max_excerpt = self.research_context_limits
         coordinator.max_output_items = min(self.max_output_items, 3)
         coordinator.research_deadline = perf_counter() + 90
         return coordinator.analyze(request.model_copy(update={'strict_requests': []}))
@@ -331,17 +412,15 @@ class MultiAgentCoordinator:
             )
             before_calls = calls
             before_rejected = len(rejected)
-            ordered = sorted(child.candidates, key=lambda c: (
-                c.topic_hint != ROUTES[kind][0], c.source_ref, c.candidate_id))
-            candidates = [c.model_copy(update={
-                'text_excerpt': c.text_excerpt[:self.max_excerpt] if c.text_excerpt is not None else None
-            }) for c in ordered[:self.max_candidates]]
-            bounded = ResearchHandoffRequest.model_validate(dict(child.model_dump(), candidates=[
-                c.model_dump() for c in candidates],
-                package_description=child.package_description[:self.max_excerpt] if child.package_description else None))
-            if len(ordered) > len(candidates):
-                reject('research', kind, child.request_id, 'candidate_budget_exhausted', len(ordered) - len(candidates))
-            truncated = sum(c.text_excerpt is not None and len(c.text_excerpt) > self.max_excerpt for c in ordered[:self.max_candidates])
+            bounded = bound_research_request(
+                child, self.max_candidates, self.max_excerpt,
+                count_description=hasattr(self, 'research_deadline'))
+            candidates = bounded.candidates
+            if len(child.candidates) > len(candidates):
+                reject('research', kind, child.request_id, 'candidate_budget_exhausted', len(child.candidates) - len(candidates))
+            original_texts = {candidate.candidate_id: candidate.text_excerpt for candidate in child.candidates}
+            truncated = sum(original_texts[candidate.candidate_id] != candidate.text_excerpt for candidate in candidates)
+            truncated += int(child.package_description != bounded.package_description)
             if truncated:
                 reject('research', kind, child.request_id, 'excerpt_truncated', truncated)
             base = {field: getattr(child, field) for field in (

@@ -242,7 +242,10 @@ def test_slow_research_keeps_quick_worker_available_and_duplicate_requests_reuse
         assert client.post(path, json={}).json()['id'] == research_id
         assert client.get('/api/analyses/' + parent['id']).json() == parent
         artifact = tmp_path / 'analysis_runs' / parent['report']['analysis_run_id'] / 'agent_result.json'
-        assert artifact.is_file()
+        artifact_result = json.loads(artifact.read_bytes())
+        assert artifact_result['research_routing']['schema_version'] == '0.1.0'
+        assert artifact_result['research_routing']['routing'] == result['routing']
+        assert all(row['should_run'] for row in result['routing'])
         assert client.post('/api/analyses/00000000-0000-0000-0000-000000000001/research', json={}).status_code == 404
         mock = wait_job(client, client.post('/api/analyses', json={'source': 'mock', 'scenario': 'core'}).json()['id'])
         assert client.post('/api/analyses/' + mock['id'] + '/research', json={}).status_code == 409
@@ -257,4 +260,24 @@ def test_unconfigured_research_returns_unavailable_and_preserves_quick_report():
         job = wait_job(client, client.post(path + '/research', json={}).json()['id'])
         assert job['status'] == 'complete' and job['research']['overall_status'] == 'unavailable'
         assert job['research']['provider_calls'] == 0
+        assert client.get(path).json() == parent
+
+
+def test_research_without_usable_text_never_initializes_provider():
+    def unexpected_provider():
+        pytest.fail('Research without text must skip provider initialization')
+
+    runtime = ApplicationOrchestrator(StoredAnalysisBackend([]), agent_factory=unexpected_provider)
+    with running_api(runtime) as (client, _):
+        parent = wait_job(client, client.post('/api/analyses', json={
+            'source': 'orchestrator', 'request': {'identifier': 'missing-demo'},
+        }).json()['id'])
+        path = '/api/analyses/' + parent['id']
+        research = wait_job(client, client.post(path + '/research', json={}).json()['id'])['research']
+        assert research['overall_status'] == 'partial' and research['reason'] is None
+        assert research['provider_calls'] == 0 and research['grounding'] == []
+        assert len(research['routing']) == 3
+        assert all(not row['should_run'] and row['reason_code'] == 'no_usable_text' for row in research['routing'])
+        assert all(row['error_code'] == 'no_usable_text' and row['information_gaps'] for row in research['specialists'])
+        assert not any(gap['actionable_with_available_evidence'] or gap['research_question'] for gap in research['data_gaps'])
         assert client.get(path).json() == parent
