@@ -65,7 +65,19 @@ def environment(tmp_path, monkeypatch):
                 urls = {"Home": "https://github.com/pallets/flask"}
             elif options["mapping"] == "ambiguous":
                 urls["Code"] = "https://github.com/psf/requests"
-            return httpx.Response(200, json={"info": {"name": "Flask", "project_urls": urls}})
+            elif options["mapping"].startswith("homepage"):
+                urls = {"Homepage": "https://github.com/PALLETS/flask/",
+                        "Changelog": "https://github.com/pallets/flask/blob/main/CHANGES.rst"}
+            elif options["mapping"] == "legacy_homepage":
+                urls = None
+            elif options["mapping"] == "invalid_source_with_homepage":
+                urls = {"Source": "not a source URL", "Homepage": "https://github.com/pallets/flask"}
+            info = {"name": "Flask", "project_urls": urls}
+            if options["mapping"] == "legacy_homepage":
+                info["home_page"] = "https://github.com/pallets/flask"
+            elif options["mapping"] == "homepage_conflict":
+                info["home_page"] = "https://github.com/psf/requests"
+            return httpx.Response(200, json={"info": info})
         if request.url.host == "api.github.com":
             parts = request.url.path.split("/")
             slug = "/".join(parts[2:4]).casefold()
@@ -77,7 +89,7 @@ def environment(tmp_path, monkeypatch):
                                topics=["flask"] if slug.endswith("flask") else ["requests"], private=False)
                 if slug == options["excluded_repo"]:
                     payload["fork"] = True
-                if options["mapping"] == "repository_mismatch" and slug.endswith("flask"):
+                if options["mapping"] in {"repository_mismatch", "homepage_repository_mismatch"} and slug.endswith("flask"):
                     payload["full_name"] = "other/unrelated"
                 return httpx.Response(200, json=payload)
             group = {"pulls": "pull_requests"}.get(parts[4], parts[4])
@@ -178,6 +190,9 @@ def test_multi_target_full_path_preserves_identity_and_exact_discovery_lineage(e
 @pytest.mark.parametrize("mapping,expected", [
     ("verified_current", "verified_current"), ("unresolved", "unresolved"),
     ("ambiguous", "ambiguous"), ("repository_mismatch", "unresolved"),
+    ("homepage", "verified_current"), ("legacy_homepage", "verified_current"),
+    ("homepage_conflict", "ambiguous"), ("homepage_repository_mismatch", "unresolved"),
+    ("invalid_source_with_homepage", "unresolved"),
 ])
 def test_package_mapping_never_invents_repository_scope(environment, mapping, expected):
     pipeline, _, _, options, _ = environment
@@ -185,13 +200,58 @@ def test_package_mapping_never_invents_repository_scope(environment, mapping, ex
     result = pipeline.run(["pypi:flask"])
     target = read(result.manifest_path)["targets"][0]
     assert target["mapping_status"] == expected
-    if mapping == "verified_current":
+    if expected == "verified_current":
         assert target["repo_id"] == "github:repository:900000001"
         assert len(target["mapping_evidence_raw_ids"]) == 2
     else:
         assert target["repo_id"] is None
         assert result.status != "complete"
         assert not result.child_run_ids.get("external_crawl")
+
+
+@pytest.mark.parametrize("mapping", ["unresolved", "ambiguous", "homepage_conflict", "invalid_source_with_homepage"])
+def test_unmapped_package_skips_empty_processing_without_fabricating_datasets(environment, mapping):
+    pipeline, paths, calls, options, _ = environment
+    options["mapping"] = mapping
+    result = pipeline.run(["pypi:flask"])
+    manifest = read(result.manifest_path)
+    assert result.status == "partial" and result.errors == []
+    assert result.processing_status == "skipped" and result.processing_run_id is None
+    assert manifest["processing"]["reason_code"] == "no_normalizable_inputs"
+    assert manifest["processing"]["dataset_row_counts"] == {}
+    assert not list((paths.metadata_dir / "collection_runs").glob("processing_*.json"))
+    assert len(JsonlStorage().read_contract_records(paths.raw_dir / "pypi/packages.jsonl")) == 1
+    assert not any(request.url.host == "api.github.com" for request in calls)
+    quality = read(result.data_profile_path)
+    assert quality["datasets"]["repositories"]["present"] is False
+    assert quality["datasets"]["repositories"]["row_count"] is None
+
+
+def test_no_normalizable_inputs_does_not_hide_a_real_provider_failure(environment):
+    pipeline, _, _, options, _ = environment
+    options["failed_repo"] = "pallets/flask"
+    result = pipeline.run(["pypi:flask"])
+    assert result.status == "failed"
+    manifest = read(result.manifest_path)
+    assert any(stage["stage"] == "github_collection" and stage["status"] == "failed"
+               for stage in manifest["stages"])
+    assert manifest["targets"][0]["github_metadata_status"] == "failed"
+    assert result.processing_status == "skipped"
+    assert all(error["code"] != "processing_failed" for error in result.errors)
+
+
+def test_homepage_mapping_replays_from_retained_provider_evidence(environment):
+    pipeline, paths, calls, options, _ = environment
+    options["mapping"] = "homepage"
+    live = pipeline.run(["pypi:flask"], available_external_sources=[])
+    count = len(calls)
+    stored = CollectionPipeline(paths, clock=lambda: NOW).run(["pypi:flask"], mode="stored")
+    assert len(calls) == count
+    for run in (live, stored):
+        target = read(run.manifest_path)["targets"][0]
+        assert target["mapping_status"] == "verified_current"
+        assert target["repo_id"] == "github:repository:900000001"
+        assert len(target["mapping_evidence_raw_ids"]) == 2
 
 
 @pytest.mark.parametrize("failure", ["repository", "provider", "no_candidates", "unavailable", "crawler", "excluded", "activity_budget", "provider_quota_v2", "provider_network_v2"])

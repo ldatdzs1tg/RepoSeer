@@ -2,6 +2,7 @@
 
 import json
 from datetime import UTC, datetime
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -26,13 +27,15 @@ NOW = datetime(2026, 11, 24, 12, 0, tzinfo=UTC)
 @pytest.fixture
 def acquisition(tmp_path):
     calls, paths = [], []
-    options = {'unmapped': False, 'metadata_failure': False, 'excluded': False}
+    options = {'unmapped': False, 'metadata_failure': False, 'excluded': False, 'homepage': False,
+               'release_inventory': None}
 
     def handler(request):
         calls.append(request)
         if request.url.host == 'pypi.org':
             return httpx.Response(200, json={'info': {'name': 'synthetic-demo', 'project_urls': {
-                'Home' if options['unmapped'] else 'Source': 'https://github.com/synthetic/demo'}}})
+                'Home' if options['unmapped'] else 'Homepage' if options['homepage'] else 'Source': 'https://github.com/synthetic/demo'}},
+                'releases': options['release_inventory']})
         if request.url.host == 'api.github.com':
             parts = request.url.path.split('/')
             if len(parts) == 4:
@@ -113,14 +116,106 @@ def test_live_github_requires_package_selection_and_rechecks_the_actual_mapping(
     assert 'prediction' not in report.model_dump()
 
 
+@pytest.mark.parametrize('repository,expected', [
+    ('synthetic/demo', 'already_abandoned'), ('other/repository', 'mapping_unresolved'),
+])
+def test_known_package_status_does_not_bypass_live_github_mapping_verification(acquisition, repository, expected):
+    from pathlib import Path
+
+    from tests.integration.test_app_orchestrator import Ledger, official_context
+
+    from reposeer.analysis.application_inputs import AnalysisBundle
+
+    backend, calls, _, _ = acquisition
+    bundle = AnalysisBundle.model_validate_json(
+        (Path(__file__).resolve().parents[2] / 'examples/application/synthetic_bundle.json').read_bytes())
+    report = ApplicationOrchestrator(backend, clock=lambda: NOW,
+        official_status_provider=Ledger(official_context(bundle))).analyze_repository(
+        f'https://github.com/{repository}', package_name='synthetic-demo')
+    assert report.result_status == expected
+    assert 'prediction' not in report.model_dump()
+    assert any(row.url.host == 'api.github.com' for row in calls)
+
+
 def test_missing_mapping_never_infers_a_repository_from_the_package_name(acquisition):
-    backend, calls, _, options = acquisition
+    backend, calls, paths, options = acquisition
     options['unmapped'] = True
     report = ApplicationOrchestrator(backend, clock=lambda: NOW).analyze_repository('synthetic-demo')
     assert report.result_status == 'mapping_unresolved'
     assert report.reason_code == 'package_repository_mapping_unresolved'
     assert report.mapping is None
     assert not any(row.url.host == 'api.github.com' for row in calls)
+    manifest = json.loads(next((paths[0].metadata_dir / 'collection_runs').glob('integration_*.json')).read_bytes())
+    assert manifest['processing']['status'] == 'skipped'
+    assert manifest['errors'] == []
+
+
+def test_live_homepage_candidate_is_independently_verified_without_inventing_core_history(acquisition):
+    backend, calls, paths, options = acquisition
+    options['homepage'] = True
+    report = ApplicationOrchestrator(backend, clock=lambda: NOW).analyze_repository('synthetic-demo')
+    assert report.mapping.repo_id == 'github:repository:900000001'
+    assert report.mapping.scope_quality == 'repository_only'
+    assert report.result_status == 'insufficient_evidence'
+    assert report.reason_code == 'no_usable_core_features'
+    assert 'prediction' not in report.model_dump()
+    assert any(call.url.host == 'api.github.com' for call in calls)
+    bundle = json.loads((paths[0].metadata_dir / 'analysis_bundle.json').read_bytes())
+    assert len(bundle['mapping_evidence']) == 2
+
+
+def test_current_pypi_inventory_supplies_six_release_features_with_raw_lineage(acquisition):
+    backend, calls, paths, options = acquisition
+    options['release_inventory'] = {
+        '1.0': [{'upload_time_iso_8601': '2024-01-01T00:00:00Z'},
+                {'upload_time_iso_8601': '2026-11-01T00:00:00Z'}],
+        '2.0': [{'upload_time_iso_8601': '2026-10-01T00:00:00Z'}],
+    }
+    request = AnalyzeRequest(identifier='synthetic-demo', purpose='current_inference')
+    bundle = backend.collect(backend.resolve(request), request, str(uuid4()))
+    snapshot = bundle.core.snapshot
+    assert snapshot.features.releases_total == 2
+    assert snapshot.features.release_count_3m == snapshot.features.release_count_12m == 1
+    known = {name for name, value in snapshot.features.model_dump().items() if value is not None}
+    assert len(known) == 6 and snapshot.features.commit_count_12m is None
+    release_coverage = next(row for row in snapshot.coverage if row.data_group == 'releases')
+    assert release_coverage.status == 'complete' and release_coverage.records_observed == 2
+    assert all(row.status == 'unavailable' for row in snapshot.coverage if row.data_group != 'releases')
+    pypi = bundle.mapping_evidence[0]
+    assert snapshot.raw_record_ids == [pypi.raw_record_id]
+    assert bundle.core.core_coverage_sources == {'releases': ['source:' + pypi.raw_record_id]}
+    source = next(row for row in bundle.core.sources if row.source_id == 'source:' + pypi.raw_record_id)
+    source.require_as_of(snapshot.cutoff_at)
+    census = json.loads((paths[0].metadata_dir / 'release_census.json').read_bytes())
+    assert census['payload_sha256'] == source.content_sha256
+    assert census['raw_record_id'] == pypi.raw_record_id and not census['issues']
+    assert bundle.core.limitations and 'Deleted' in bundle.core.limitations[1]
+    assert sum(call.url.host == 'pypi.org' for call in calls) == 1
+    saved = json.loads((paths[0].metadata_dir / 'analysis_bundle.json').read_bytes())
+    assert saved['core']['snapshot']['features']['releases_total'] == 2
+    assert saved['core']['limitations'] == bundle.core.limitations
+
+
+def test_observed_release_inventory_does_not_override_the_historical_mapping_gate(acquisition):
+    backend, _, paths, options = acquisition
+    options['release_inventory'] = {'1.0': [{'upload_time_iso_8601': '2024-01-01T00:00:00Z'}]}
+    report = ApplicationOrchestrator(backend, clock=lambda: NOW).analyze_repository(
+        'synthetic-demo', cutoff_at='2026-10-01T00:00:00.000Z')
+    assert report.reason_code == 'mapping_unavailable_at_cutoff'
+    assert report.result_status == 'mapping_history_unverified' and 'prediction' not in report.model_dump()
+    bundle = json.loads((paths[0].metadata_dir / 'analysis_bundle.json').read_bytes())
+    assert all(value is None for value in bundle['core']['snapshot']['features'].values())
+
+
+def test_malformed_inventory_stays_unknown_instead_of_becoming_zero(acquisition):
+    backend, _, paths, options = acquisition
+    options['release_inventory'] = {'1.0': [{'upload_time_iso_8601': '2024-01-01T00:00:00Z'}], '2.0': []}
+    report = ApplicationOrchestrator(backend, clock=lambda: NOW).analyze_repository('synthetic-demo')
+    assert report.result_status == 'insufficient_evidence' and report.reason_code == 'no_usable_core_features'
+    assert 'prediction' not in report.model_dump()
+    bundle = json.loads((paths[0].metadata_dir / 'analysis_bundle.json').read_bytes())
+    assert all(value is None for value in bundle['core']['snapshot']['features'].values())
+    assert report.coverage[0].status == 'partial'
 
 
 @pytest.mark.parametrize('condition,expected', [('metadata_failure', 'failed'), ('excluded', 'unsupported')])

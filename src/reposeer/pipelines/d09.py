@@ -11,18 +11,11 @@ from reposeer.contracts.models import (
     PackageRelease,
     RepositoryActivity,
     SnapshotBuildRequest,
-    TimeRange,
     UtcTimestamp,
     unique,
 )
 from reposeer.features.builder import CORE_DATA_GROUPS
-from reposeer.maintenance.labels import HistoricalOfficialStatus
-
-
-class ReviewedFollowup(ContractModel):
-    window: TimeRange
-    verified_at: UtcTimestamp
-    source_ids: list[NonEmpty] = Field(min_length=1)
+from reposeer.maintenance.labels import HistoricalOfficialStatus, ReviewedFollowup
 
 
 class ReviewedD09Target(ContractModel):

@@ -40,6 +40,16 @@ Live LLM requests additionally require server-side `--agent-live`, the functiona
 extra and provider configuration described in the orchestrator guide. A browser
 checkbox alone never grants network access or configures a provider.
 
+To display existing independently reviewed package status while collection is still
+running, add `--official-outcomes <approved-outcomes.jsonl>` to the backend command.
+For example, `data/d09/model-a-minimum-v1/approved-outcomes-v1.jsonl` contains retained
+reviews for `rocketchat-async`, `prototype-zne` and `rossum`. Type a reviewed package
+name and choose **Current inference**. A valid known status shows the notice,
+effective date and verification without loading a model or waiting for unfinished
+batches. Other packages still follow the configured collection/model path; this
+does not approve a prediction model. Repeat the option to include additional
+reviewed files. Source files must remain accessible and match their recorded hashes.
+
 Change the API address in [config.js](config.js). If you change the frontend
 origin, start the backend with the corresponding `--origin http://localhost:PORT`.
 CORS allows one exact origin. Do not add a trailing slash to `--origin`.

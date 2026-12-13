@@ -53,3 +53,62 @@ def test_package_identity_and_legacy_url_only_calls_fail_closed():
     legacy = PackageRepositoryMapping(ecosystem="pypi", package_name="demo",
                                      repo_full_name="owner/repo", repository_url="https://github.com/owner/repo")
     assert legacy.confidence is None and legacy.matched_by == "unverified"
+
+
+@pytest.mark.parametrize("label", ["Homepage", " homePAGE ", "Home Page", "Home-page"])
+def test_root_github_homepage_still_requires_a_matching_native_identity(label):
+    urls = {label: "https://github.com/OWNER/monorepo/",
+            "Changelog": "https://github.com/owner/monorepo/blob/main/CHANGELOG.md"}
+    candidate = PackageRepositoryResolver().candidate(
+        "demo-package", {"info": {"name": "demo_package", "project_urls": urls}})
+    assert candidate.status == "candidate"
+    assert candidate.repository_url == "https://github.com/owner/monorepo"
+    matched = resolve(urls)
+    assert matched.status == "verified_current"
+    assert matched.scope_quality == "repo_only" and matched.historical_validity == "unverified"
+    assert matched.source_evidence_url == "https://pypi.org/pypi/demo-package/json"
+    assert resolve(urls, id=None).reason == "unverified_identity"
+    assert resolve(urls, full_name="other/repo").reason == "repository_mismatch"
+
+
+def test_legacy_home_page_is_a_fallback_when_project_urls_are_unavailable():
+    resolver = PackageRepositoryResolver()
+    result = resolver.resolve_current(
+        "demo-package", {"info": {"name": "demo-package", "project_urls": None,
+                                   "home_page": "https://github.com/owner/monorepo"}},
+        {"id": 900000001, "full_name": "owner/monorepo"},
+    )
+    assert result.status == "verified_current"
+    conflict = resolver.candidate(
+        "demo-package", {"info": {"name": "demo-package",
+            "project_urls": {"Homepage": "https://github.com/owner/monorepo"},
+            "home_page": "https://github.com/other/repo"}})
+    assert conflict.status == "ambiguous" and conflict.reason == "conflicting_source_urls"
+
+
+@pytest.mark.parametrize("source", [None, "https://gitlab.com/owner/repo", "not a URL"])
+def test_invalid_explicit_source_never_uses_homepage_as_a_replacement(source):
+    result = resolve({"Source": source, "Homepage": "https://github.com/owner/monorepo"})
+    assert result.status == "unresolved" and result.reason == "invalid_source_url"
+
+
+def test_explicit_source_precedence_and_conflicts_are_preserved():
+    assert resolve({"Source": "https://github.com/owner/monorepo",
+                    "Homepage": "https://github.com/other/repo"}).status == "verified_current"
+    conflict = resolve({"Source": "https://github.com/owner/monorepo",
+                        "Code": "https://github.com/other/repo",
+                        "Homepage": "https://github.com/owner/monorepo"})
+    assert conflict.status == "ambiguous" and conflict.repo_id is None
+
+
+@pytest.mark.parametrize("homepage", [
+    "https://example.com/owner/monorepo", "https://github.com.evil.example/owner/monorepo",
+    "https://github.com/owner/monorepo/tree/main", "https://github.com/owner/monorepo.git",
+    "https://github.com/owner/monorepo/issues", "http://github.com/owner/monorepo",
+    "https://user:password@github.com/owner/monorepo", "https://github.com/owner/monorepo?x=1",
+    "https://github.com/owner/monorepo#readme", "https://github.com:443/owner/monorepo",
+    None,
+])
+def test_homepage_does_not_relax_repository_url_validation(homepage):
+    result = resolve({"Homepage": homepage})
+    assert result.status == "unresolved" and result.repo_id is None

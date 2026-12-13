@@ -17,9 +17,11 @@ from reposeer.analysis.core import CoreFeaturePackage
 from reposeer.analysis.external import ExternalContextRequest, ExternalDocument
 from reposeer.collection.persistence import write_json_atomic
 from reposeer.collectors.external.crawler.scope import RepositoryScopeEvidence
+from reposeer.collectors.package.release_census import current_release_census
 from reposeer.contracts.analysis import PackageMapping, SourceProvenance
 from reposeer.contracts.identity import format_utc_timestamp
-from reposeer.contracts.models import RawRecord
+from reposeer.contracts.models import Coverage, RawRecord
+from reposeer.features.builder import CORE_DATA_GROUPS
 from reposeer.pipelines.collection import CollectionPipeline
 from reposeer.pipelines.normalization import NormalizationPipeline
 from reposeer.processing.relevance import VerifiedTargetContext
@@ -97,8 +99,16 @@ class CollectionAnalysisBackend:
             valid_from=resolved['observed_at'], valid_to=None, available_at=resolved['observed_at'],
             source_ids=[row.source_id for row in mapping_sources],
         )
+        census = current_release_census(pypi, cutoff_at=cutoff)
+        write_json_atomic(paths.metadata_dir / 'release_census.json', census.model_dump(mode='json'))
+        coverage = [census.coverage, *[
+            Coverage(data_group=group, status='unavailable', time_range=None, records_observed=0,
+                     missing_reason='historical_unavailable')
+            for group in CORE_DATA_GROUPS if group != 'releases'
+        ]]
         built = self.feature_factory(paths=paths).build_from_processed(
             targets=[(target.package_id, resolved['repo_id'], cutoff)], persist=True,
+            releases_override=census.releases, coverage_overrides={target.package_id: coverage},
         )
         if len(built) != 1 or built[0].snapshot is None:
             raise AnalysisInputError('core_features_unavailable')
@@ -119,8 +129,11 @@ class CollectionAnalysisBackend:
             for row in snapshot.coverage
             if row.status in {'complete', 'partial'} and groups.get(row.data_group)
         }
+        if census.coverage.status in {'complete', 'partial'}:
+            coverage_refs['releases'] = [sources[pypi.raw_record_id].source_id]
         core = CoreFeaturePackage(snapshot=snapshot, mapping=mapping,
-                                  sources=list(sources.values()), core_coverage_sources=coverage_refs)
+                                  sources=list(sources.values()), core_coverage_sources=coverage_refs,
+                                  limitations=census.limitations)
         documents_path = paths.raw_dir / 'external/documents.jsonl'
         external = None
         if wants_external and documents_path.is_file():

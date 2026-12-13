@@ -18,7 +18,7 @@ from reposeer.collection.http.client import HTTPClient
 from reposeer.collection.persistence import write_json_atomic
 from reposeer.collectors.external.crawler.safety import URLPolicy
 from reposeer.collectors.external.crawler.scope import RepositoryScopeEvidence
-from reposeer.collectors.package.repository_mapping import PackageRepositoryResolver, _root_url
+from reposeer.collectors.package.repository_mapping import PackageRepositoryResolver
 from reposeer.config import settings
 from reposeer.contracts import GitHubRepository, RawRecord, validate_record
 from reposeer.contracts.identity import checked_timestamp, format_utc_timestamp, package_id
@@ -108,24 +108,11 @@ def validate_configuration(*, mode: str, groups: Sequence[str], max_pages: int, 
 
 
 def _repository_candidate(raw: RawRecord) -> tuple[str | None, str, str | None]:
-    info = raw.payload.get("info")
-    urls = info.get("project_urls") if isinstance(info, dict) else None
-    if not isinstance(urls, dict):
-        return None, "unresolved", "missing_source_evidence"
-    roots = set()
-    try:
-        if package_id(info.get("name")) != raw.package_id:
-            return None, "unresolved", "package_identity_mismatch"
-        for label, url in urls.items():
-            if label.strip().casefold() in {"source", "repository", "code"}:
-                roots.add(_root_url(url))
-    except (ValueError, TypeError, AttributeError):
-        return None, "unresolved", "invalid_source_url"
-    if len(roots) > 1:
-        return None, "ambiguous", "conflicting_source_urls"
-    if not roots:
-        return None, "unresolved", "missing_source_evidence"
-    return parse_repository_target(roots.pop()), "unresolved", None
+    candidate = PackageRepositoryResolver().candidate(raw.package_id.removeprefix("pypi:"), raw.payload)
+    if candidate.status != "candidate":
+        return None, candidate.status, candidate.reason
+    # A candidate remains unresolved until the independent GitHub observation.
+    return parse_repository_target(candidate.repository_url), "unresolved", None
 
 
 def _discovery_status(jobs: Sequence[dict[str, Any]]) -> str:
@@ -585,17 +572,23 @@ class CollectionPipeline:
                                 reason_codes=[reason])
         contexts = [VerifiedTargetContext.from_scope(scope) for scope in scopes.values()]
         processing = None
+        processing_inputs = self.paths.processing_inputs()
         before = set((self.paths.metadata_dir / "collection_runs").glob("processing_*.json"))
         try:
-            result = ProcessedDatasetPipeline(self.paths).run(
-                self.paths.processing_inputs(), targets=contexts, cutoff_at=cutoff_at)
-            processing = ProcessingManifest.model_validate_json(result.manifest_path.read_bytes())
-            manifest["processing"] = dict(
-                processing_run_id=result.processing_run_id, status=result.status,
-                manifest_path=self._ref(result.manifest_path), input_record_count=result.input_record_count,
-                dataset_row_counts=result.dataset_row_counts)
-            self._stage(manifest, None, "processing", result.status, run_ids=[result.processing_run_id],
-                        manifest_paths=[self._ref(result.manifest_path)])
+            if not processing_inputs:
+                manifest["processing"] = dict(status="skipped", reason_code="no_normalizable_inputs",
+                                              input_record_count=0, dataset_row_counts={})
+                self._stage(manifest, None, "processing", "skipped", reason_codes=["no_normalizable_inputs"])
+            else:
+                result = ProcessedDatasetPipeline(self.paths).run(
+                    processing_inputs, targets=contexts, cutoff_at=cutoff_at)
+                processing = ProcessingManifest.model_validate_json(result.manifest_path.read_bytes())
+                manifest["processing"] = dict(
+                    processing_run_id=result.processing_run_id, status=result.status,
+                    manifest_path=self._ref(result.manifest_path), input_record_count=result.input_record_count,
+                    dataset_row_counts=result.dataset_row_counts)
+                self._stage(manifest, None, "processing", result.status, run_ids=[result.processing_run_id],
+                            manifest_paths=[self._ref(result.manifest_path)])
         except EXPECTED_ERRORS as error:
             added = set((self.paths.metadata_dir / "collection_runs").glob("processing_*.json")) - before
             if len(added) == 1:
@@ -641,8 +634,14 @@ class CollectionPipeline:
         manifest["targets"] = [dict(final_targets[target["normalized_target"]], input=target["input"]) for target in parsed]
         bad = manifest["errors"] or any(stage["status"] in {"failed", "partial"} for stage in manifest["stages"])
         resolved = sum(target["repo_id"] is not None for target in manifest["targets"])
+        unmapped_observations = (
+            not processing_inputs and not manifest["errors"]
+            and not any(stage["status"] == "failed" for stage in manifest["stages"])
+            and any(target["mapping_evidence_raw_ids"] for target in manifest["targets"])
+        )
         manifest["status"] = ("complete" if not bad and resolved == len(parsed) else
-                              "partial" if processing and processing.processing_status != "failed" else "failed")
+                              "partial" if (processing and processing.processing_status != "failed")
+                              or unmapped_observations else "failed")
         manifest["finished_at"] = format_utc_timestamp(self.clock())
         report = dict(report_version="1", integration_run_id=manifest["integration_run_id"], mode=mode,
                       scope=dict(requested_targets=manifest["requested_targets"], child_run_ids=manifest["child_run_ids"],

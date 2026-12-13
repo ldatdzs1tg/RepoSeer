@@ -11,6 +11,7 @@ from reposeer.agents.provider import ReplayBundle, ReplaySpecialistLLM, create_s
 from reposeer.analysis.application import ApplicationOrchestrator
 from reposeer.analysis.application_inputs import StoredAnalysisBackend
 from reposeer.analysis.collection_backend import CollectionAnalysisBackend
+from reposeer.analysis.official_status import ReviewedOutcomeStatusProvider
 from reposeer.demo.api import AnalysisJobs, make_server
 
 
@@ -18,6 +19,8 @@ def demo_api(
     port: Annotated[int, typer.Option(min=1, max=65535)] = 8765,
     origin: Annotated[str, typer.Option(help='Exact allowed frontend origin.')] = 'http://localhost:5173',
     input_bundle: Annotated[list[Path] | None, typer.Option(exists=True, dir_okay=False)] = None,
+    official_outcomes: Annotated[list[Path] | None, typer.Option(exists=True, dir_okay=False,
+        help='Reviewed D09 outcome JSONL; retained source hashes and citations are checked.')] = None,
     model: Annotated[Path | None, typer.Option(exists=True, dir_okay=False)] = None,
     mock_dir: Annotated[Path | None, typer.Option(exists=True, file_okay=False)] = None,
     data_dir: Annotated[Path, typer.Option()] = Path('data'),
@@ -51,6 +54,7 @@ def demo_api(
         backend = CollectionAnalysisBackend(data_dir) if live else StoredAnalysisBackend.from_files(
             input_bundle if input_bundle is not None else sorted((data_dir / 'analysis_inputs').glob('*.json')))
         jobs = AnalysisJobs(ApplicationOrchestrator(backend, model_path=model,
+            official_status_provider=ReviewedOutcomeStatusProvider(official_outcomes) if official_outcomes else None,
             agent_factory=agent_factory if agent_replay or agent_live else None,
             reports_dir=data_dir / 'reports/analysis'), mock_dir)
         server = make_server(jobs, port, origin)

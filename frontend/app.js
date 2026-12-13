@@ -828,7 +828,7 @@ function renderEvidenceList(container) {
       const meta = node('div', null, 'citation-meta');
       const sourceInfo = node('div');
       sourceInfo.append(
-        source ? link(source.source_url, `${source.source} · ${citation.source_id}`) : node('span', citation.source_id),
+        source ? link(source.source_url, human(source.source)) : node('span', citation.source_id),
         node('span', ` · Offsets ${citation.start_offset}–${citation.end_offset} · Event ${date(evidence.event_at)}`)
       );
       const copyBtn = node('button', 'Copy quote', 'copy-quote-btn');

@@ -89,6 +89,7 @@ def test_every_mock_is_validated_and_known_status_never_contains_a_score():
     {'source': 'orchestrator'},
     {'source': 'orchestrator', 'scenario': 'core', 'request': {'identifier': 'foo'}},
     {'source': 'orchestrator', 'request': {'identifier': 'foo', 'model': '/tmp/arbitrary.json'}},
+    {'source': 'orchestrator', 'request': {'identifier': 'foo', 'official_outcomes': '/tmp/arbitrary.jsonl'}},
     {'source': 'orchestrator', 'request': {'identifier': 'foo', 'include_agents': 'yes'}},
     {'source': 'orchestrator', 'request': {'identifier': 'https://evil.invalid/foo'}},
 ])

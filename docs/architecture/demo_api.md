@@ -93,9 +93,17 @@ one explicit origin and rejects unapproved browser POSTs; the server binds only
 127.0.0.1. This is a local development adapter without authentication, cancellation,
 distributed job storage or a production deployment guarantee.
 
-The browser cannot supply model/replay paths, credentials, data directories or
+The browser cannot supply model/replay/official-outcome paths, credentials, data directories or
 network execution policy. `--live` explicitly enables current collection;
 `--agent-live` explicitly enables provider calls. Otherwise data is offline and
 specialists need `--agent-replay`; optional-stage unavailability remains visible
 in the report. A registered Model B, historical mapping proofs and a dependency
 corpus are still separate deployment dependencies, as in T-027.
+
+Supply reviewed official status with repeatable server-side
+`--official-outcomes <approved-outcomes.jsonl>`. The application checks retained
+source hashes, citation offsets, package scope and as-of dates before a known
+status can replace model inference. Approvals reload on each status check, so a
+reviewed revocation can supersede an earlier embedded revision. Collection leads
+and automatic proposals are not approvals. See the
+[reviewed-status setup](application_orchestrator.md#configuring-reviewed-official-status).

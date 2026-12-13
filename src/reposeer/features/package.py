@@ -98,7 +98,8 @@ class PackageFeatures:
             else:
                 existing_time = getattr(unique_by_version[v], "uploaded_at", None) or getattr(unique_by_version[v], "published_at", "")
                 cur_time = getattr(release, "uploaded_at", None) or getattr(release, "published_at", "")
-                if cur_time > existing_time:
+                # A later wheel upload does not create a new version release.
+                if cur_time < existing_time:
                     unique_by_version[v] = release
 
         unique_releases = list(unique_by_version.values())

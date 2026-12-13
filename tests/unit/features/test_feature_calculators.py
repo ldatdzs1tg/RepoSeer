@@ -186,6 +186,15 @@ class TestRepositoryFeatures:
 
 
 class TestExactWindowBoundaryInclusivity:
+    def test_repeated_version_keeps_its_first_upload_when_a_later_wheel_is_observed(self):
+        first = make_release("1.0", "2023-01-01T00:00:00.000Z")
+        wheel = make_release("1.0", "2024-03-01T00:00:00.000Z")
+        coverage = {"releases": make_coverage("releases", "complete")}
+        for releases in ([first, wheel], [wheel, first]):
+            calculated = PackageFeatures.compute(PACKAGE_ID, CUTOFF, releases, coverage).features
+            assert calculated["releases_total"] == 1
+            assert calculated["release_count_3m"] == calculated["release_count_12m"] == 0
+
     def test_release_boundary_inclusivity(self):
         # Boundary for 3m is 2023-12-31T23:59:59.999Z
         bounds = compute_lookback_boundaries(CUTOFF)

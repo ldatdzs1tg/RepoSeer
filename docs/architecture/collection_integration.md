@@ -19,7 +19,14 @@ from actual numeric provider identity, never a name heuristic.
 
 PyPI JSON is saved as canonical `pypi_json/dependency_metadata` observations at
 `raw/pypi/packages.jsonl`. This is the established raw representation, not a new
-PyPI ETL projection. Only Source/Repository/Code root URLs can propose a repository.
+PyPI ETL projection. Source/Repository/Code root URLs propose a repository first.
+When those labels are absent, root GitHub URLs in Homepage, Home Page, Home-page
+or the legacy `info.home_page` field can propose a candidate. Labels are matched
+case-insensitively. An invalid explicit source does not fall back to a homepage;
+conflicting roots within the selected evidence remain ambiguous. External homepages
+are ignored, and nested GitHub pages, credentials, clone URLs, query strings,
+fragments and explicit ports cannot establish a candidate.
+Both collection and current-mapping verification use the same candidate rule.
 The existing resolver and T-017 scope verifier must accept both persisted PyPI and
 GitHub evidence before any package/repository binding. Missing/conflicting evidence
 stays unresolved/ambiguous. Current mapping remains repo-only and historically
@@ -47,7 +54,10 @@ fields remain null through the current PyPI client API.
    with `no_discovery_candidates`, not a synthetic article or a crawler failure.
 6. Run unchanged T-018/T-019 via `StoragePaths.processing_inputs()`, excluding PyPI
    metadata and discovery candidates. Only verified package mappings produce
-   repository-bound `VerifiedTargetContext` objects.
+   repository-bound `VerifiedTargetContext` objects. With no normalizable inputs,
+   skip processing with `no_normalizable_inputs`, retain the raw PyPI observation,
+   and leave absent tables absent. An observed but unresolved package is partial;
+   actual provider failures still fail. Direct empty T-018 input remains invalid.
 7. Profile all seven T-019 dataset conventions and publish both reports.
 
 T-016 plans can include provider-specific jobs outside the configured sources.

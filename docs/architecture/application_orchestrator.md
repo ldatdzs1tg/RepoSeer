@@ -92,13 +92,61 @@ at `data_dir/analysis_runs/<analysis_run_id>/`; feature snapshots are persisted 
 and `metadata/analysis_bundle.json` retains the derived application input. This saved
 bundle describes observations; it does not grant an independent historical review.
 
+The adapter also persists `metadata/release_census.json`, derived from the same PyPI
+response used for mapping, without another HTTP request. It retains the raw ID,
+canonical payload SHA-256, policy version, issues, cutoff and observation time.
+Each version contributes its earliest retained file upload; later wheels of an old
+version do not become new releases. Yanked files still establish an upload occurrence.
+Current yanked state, dependencies and repository attribution are not inferred for
+historical releases.
+
+For a complete, dated current inventory, the six release CORE features are:
+
+| Feature | Meaning within the observed PyPI inventory |
+| --- | --- |
+| `package_age_days` | Whole days since the earliest retained version upload. |
+| `releases_total` | Number of distinct dated version identifiers. |
+| `days_since_latest_release` | Whole days since the most recent first upload of a version. |
+| `release_count_3m`, `release_count_6m`, `release_count_12m` | Versions first uploaded in `(cutoff - N calendar months, cutoff]`. |
+
+Age and total versions describe release history and maturity; recency and counts
+over several windows can expose changes in release cadence. Their association with
+cessation must be learned and evaluated on the declared training population. A
+year without releases is not itself a confirmed cessation label.
+
+Completeness applies to the **current retained inventory**, not a reconstruction of
+deleted versions/files or the true first upload of a version whose first file was
+deleted. These limitations reach FinalReport. Missing inventories remain unknown;
+malformed or undated entries make release coverage incomplete and keep all six
+values null. A genuinely empty inventory supplies zero counts, with age/recency
+undefined. Observation availability begins at retrieval: this producer never
+certifies an explicit earlier cutoff. The JSON `releases` key is deprecated by
+[PyPI](https://docs.pypi.org/api/json/); if absent, the adapter returns missing
+coverage rather than a false zero. An Index API fallback is not implemented here.
+
+Live mapping first considers explicit Source/Repository/Code links in PyPI metadata.
+If those labels are absent, a root GitHub Homepage or legacy `home_page` link may
+propose a repository for independent verification. A matching native GitHub numeric
+identity and retained provider observations are still required. Conflicting or
+invalid evidence stays unresolved or ambiguous. When no mapping can be established
+and only PyPI metadata exists, collection skips normalization with
+`no_normalizable_inputs` rather than reporting an empty-input processing error.
+
 Without an explicit cutoff, live acquisition fixes the cutoff after collection. An
 explicit past cutoff remains unchanged. Mapping validity/availability starts at actual
 observation time, and current repository-only mapping never becomes package-subdirectory
 scope. The adapter does not promote list pagination, current GitHub activity or GitHub
-Releases into complete historical package coverage or PyPI release history. A run with
+Releases into complete historical package coverage or PyPI release history. The eight
+activity CORE features remain null until suitable package scope and historical
+availability are established. A run with
 no usable historical CORE features returns no-score. Provider failures, unsupported
 repositories and unresolved mappings have different structured outcomes.
+
+Having six release values does not approve a model. Real scoring still requires a
+released cessation Model A calibrated for the same inventory semantics and available
+feature profile. A model requiring fourteen values can return
+`outside_calibrated_feature_profile`; the independent release-inactivity model is
+not substituted.
 
 CORE without requested insights defers external providers. ENHANCED only acquires
 external data automatically when a released Model B registration is present; remaining
@@ -121,6 +169,53 @@ using the existing bounded HTTP clients and source failure behavior.
 Known-status reports remove both prediction fields and clear model selection/fallback.
 An unavailable official ledger fails closed rather than returning a score with an
 unchecked status. Specialist claims never enter that ledger automatically.
+
+## Configuring reviewed official status
+
+Both `analyze-repository` and `demo-api` accept repeatable
+`--official-outcomes /path/to/approved-outcomes.jsonl`. These are explicit D09
+`OutcomeReview` decisions from the same format used by `prepare_d09_model_a`.
+The application never scans collection outputs or label proposals for approvals.
+Files are selected by the server operator; an HTTP request cannot choose a path.
+
+```powershell
+# A known-status result needs approved evidence, not a trained estimator or completed collection.
+python -m reposeer.cli.app analyze-repository rocketchat-async --purpose current_inference --official-outcomes data/d09/model-a-minimum-v1/approved-outcomes-v1.jsonl
+
+# Same reviewed status provider behind the standalone UI; enable collection for other inputs.
+python -m reposeer.cli.app demo-api --live --official-outcomes data/d09/model-a-minimum-v1/approved-outcomes-v1.jsonl --data-dir E:/RepoSeer-D09/app
+```
+
+The provider verifies every retained source hash and each exact Unicode citation
+against the same bytes. Relative `source_paths` resolve beside the approval file;
+existing absolute paths remain supported. Approval files are bounded to 16 MiB
+and reloaded at each official-status check. Invalid configuration is rejected at
+startup; later missing or changed evidence fails the analysis without a score.
+Checks perform no network requests and require no unfinished collection batches.
+
+Official events must refer to independently reviewed direct-package evidence,
+with known source availability and verification by the review time. A training
+row's `cutoff_at` does not limit the event to that one training example: actual
+announcement, availability, effective and revocation dates determine its as-of
+status. Follow-up/negative decisions alone never assert a known maintenance status;
+an unconfirmed past archive does not establish cessation.
+
+Repeated cutoffs can reference one logical `ledger_revision`. The newest review
+available for that analysis replaces older copies of that same revision; a
+conflicting decision at the same review time is rejected. Keep older decisions
+when appending a later revision so earlier cutoffs remain reproducible. To revoke
+a decision, supply an updated review of the same logical revision with its
+`revoked_at` and supporting retained evidence; a new unrelated revision does not
+implicitly revoke other events. A provider update supersedes an embedded copy,
+including during the final status recheck. Source/evidence identifiers bind the
+approval-file and record hashes; the logical event revision remains readable.
+
+Package-name inputs can return known status before collection/model loading. A
+GitHub URL still requires its independently verified package/repository binding
+before the application's known-status report. Known status can have `mapping=null`
+when the package evidence already suffices and no live mapping was performed.
+The UI renders the official notice, effective date and verification without a
+numeric risk score; full identifiers remain available in Sources and JSON export.
 
 `EnhancedModel` is an injected trusted registry interface with a frozen `ModelManifest`,
 `release_eligible`, `compatible(core)` and `predict(core, external)`. There is no built-in

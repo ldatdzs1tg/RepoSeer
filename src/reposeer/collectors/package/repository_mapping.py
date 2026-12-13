@@ -22,6 +22,16 @@ class CurrentMapping(BaseModel):
     reason: str | None = None
 
 
+class RepositoryCandidate(BaseModel):
+    """An address to verify against GitHub, never a verified repository identity."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    status: Literal["candidate", "unresolved", "ambiguous"]
+    package_id: str
+    repository_url: str | None = None
+    reason: str | None = None
+
+
 def _root_url(value: str) -> str:
     validate_http_url(value)
     parsed = urlsplit(value)
@@ -48,6 +58,46 @@ def _identity(repository: GitHubRepository | dict) -> RepoIdentity:
 
 
 class PackageRepositoryResolver:
+    def candidate(self, package_name: str, pypi_metadata: dict) -> RepositoryCandidate:
+        """Prefer explicit source links; otherwise consider root GitHub homepages."""
+        subject = package_id(package_name)
+
+        def unresolved(reason):
+            return RepositoryCandidate(status="unresolved", package_id=subject, reason=reason)
+
+        info = pypi_metadata.get("info") if isinstance(pypi_metadata, dict) else None
+        if not isinstance(info, dict):
+            return unresolved("missing_pypi_metadata")
+        try:
+            if package_id(info.get("name")) != subject:
+                return unresolved("package_identity_mismatch")
+        except (ValueError, TypeError):
+            return unresolved("package_identity_mismatch")
+        urls = info.get("project_urls")
+        urls = urls if isinstance(urls, dict) else {}
+        evidence = [url for label, url in urls.items()
+                    if isinstance(label, str) and label.strip().casefold() in {"source", "repository", "code"}]
+        if not evidence:
+            homepages = [url for label, url in urls.items()
+                         if isinstance(label, str) and label.strip().casefold() in {"homepage", "home page", "home-page"}]
+            homepages.append(info.get("home_page"))
+            for url in homepages:
+                try:
+                    if isinstance(url, str) and urlsplit(url).hostname == "github.com":
+                        evidence.append(url)
+                except ValueError:
+                    continue
+        if not evidence:
+            return unresolved("missing_source_evidence")
+        try:
+            roots = {_root_url(url) for url in evidence}
+        except (ValueError, TypeError, AttributeError):
+            # Invalid explicit source evidence never falls back to a homepage.
+            return unresolved("invalid_source_url")
+        if len(roots) > 1:
+            return RepositoryCandidate(status="ambiguous", package_id=subject, reason="conflicting_source_urls")
+        return RepositoryCandidate(status="candidate", package_id=subject, repository_url=roots.pop())
+
     def resolve_current(self, package_name: str, pypi_metadata: dict,
                         github_repository: GitHubRepository | dict) -> CurrentMapping:
         """Pure resolver: caller supplies provider observations; no network or historical inference."""
@@ -56,33 +106,14 @@ class PackageRepositoryResolver:
         def unresolved(reason):
             return CurrentMapping(status="unresolved", package_id=subject, reason=reason)
 
-        info = pypi_metadata.get("info") if isinstance(pypi_metadata, dict) else None
-        if not isinstance(info, dict):
-            return unresolved("missing_pypi_metadata")
+        candidate = self.candidate(package_name, pypi_metadata)
+        if candidate.status != "candidate":
+            return CurrentMapping(status=candidate.status, package_id=subject, reason=candidate.reason)
         try:
-            if package_id(info.get("name")) != subject:
-                return unresolved("package_identity_mismatch")
             identity = _identity(github_repository)
         except (ValueError, TypeError):
             return unresolved("unverified_identity")
-        urls = info.get("project_urls")
-        if not isinstance(urls, dict):
-            return unresolved("missing_source_evidence")
-        evidence = []
-        for label, url in urls.items():
-            if not isinstance(label, str) or label.strip().casefold() not in {"source", "repository", "code"}:
-                continue
-            try:
-                if not isinstance(url, str):
-                    raise ValueError("invalid_source_url")
-                evidence.append((_root_url(url), url))
-            except (ValueError, TypeError):
-                return unresolved("invalid_source_url")
-        if not evidence:
-            return unresolved("missing_source_evidence")
-        if len({url for url, _ in evidence}) > 1:
-            return CurrentMapping(status="ambiguous", package_id=subject, reason="conflicting_source_urls")
-        if evidence[0][0] != identity.repo_url:
+        if candidate.repository_url != identity.repo_url:
             return unresolved("repository_mismatch")
         return CurrentMapping(status="verified_current", package_id=subject,
                               repo_id=identity.repo_id, repository_url=identity.repo_url,

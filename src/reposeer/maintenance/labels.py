@@ -12,8 +12,10 @@ from pydantic import Field, model_validator
 from reposeer.contracts.analysis import OfficialStatus
 from reposeer.contracts.models import (
     ContractModel,
+    NonEmpty,
     PackageId,
     RepoId,
+    TimeRange,
     UtcTimestamp,
 )
 
@@ -35,6 +37,12 @@ HISTORICAL_LABEL_SCHEMA: dict[str, pl.DataType] = {
     "official_status_json": pl.String,
     "label_policy_version": pl.String,
 }
+
+
+class ReviewedFollowup(ContractModel):
+    window: TimeRange
+    verified_at: UtcTimestamp
+    source_ids: list[NonEmpty] = Field(min_length=1)
 
 
 class HistoricalOfficialStatus(OfficialStatus):

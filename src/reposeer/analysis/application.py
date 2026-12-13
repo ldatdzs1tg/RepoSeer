@@ -150,8 +150,10 @@ class ApplicationOrchestrator:
         if self.official_status_provider is not None:
             supplied = self.official_status_provider.check(package_id, cutoff)
             supplied = OfficialContext.model_validate(supplied.model_dump())
+            updated_revisions = {row.ledger_revision for row in supplied.statuses}
             context = OfficialContext(
-                statuses=merge_records(context.statuses, supplied.statuses, 'ledger_revision'),
+                statuses=[row for row in context.statuses if row.ledger_revision not in updated_revisions]
+                         + supplied.statuses,
                 sources=merge_records(context.sources, supplied.sources, 'source_id'),
                 evidence=merge_records(context.evidence, supplied.evidence, 'evidence_id'),
             )
@@ -342,7 +344,9 @@ class ApplicationOrchestrator:
                           sources=target.bundle.core.sources if target.bundle else [])
         try:
             official = self._official(target.bundle, target.package_id, cutoff)
-            known = self._known_report(base, official)
+            _, requested_repository = parse_identifier(request.identifier)
+            # URL input still needs the package/repository binding checked upstream.
+            known = self._known_report(base, official) if requested_repository is None or mapping is not None else None
         except Exception:
             return self._finish(self._no_score(base, 'official_status_check_failed', status='failed'), request, None)
         if known is not None:
@@ -371,7 +375,10 @@ class ApplicationOrchestrator:
             known = self._known_report(collected_base, self._official(bundle, target.package_id, core.snapshot.cutoff_at))
             if known is not None:
                 return self._finish(known, request, bundle)
-            report = analyze_core(core, self.model_path or Path('__no_registered_model_a__'),
+            # The merged ledger was evaluated above; do not resurrect a revoked
+            # embedded status inside the lower-level analyzer.
+            inference_core = core.model_copy(deep=True, update={'official_status': None, 'official_evidence': []})
+            report = analyze_core(inference_core, self.model_path or Path('__no_registered_model_a__'),
                                   mode_requested=request.mode_requested, purpose=request.purpose,
                                   clock=self.clock, analysis_run_id=run_id)
         except AnalysisInputError as error:

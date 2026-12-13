@@ -10,12 +10,15 @@ from reposeer.agents.provider import ReplayBundle, ReplaySpecialistLLM, create_s
 from reposeer.analysis.application import ApplicationOrchestrator
 from reposeer.analysis.application_inputs import AnalysisInputError, StoredAnalysisBackend
 from reposeer.analysis.collection_backend import CollectionAnalysisBackend
+from reposeer.analysis.official_status import ReviewedOutcomeStatusProvider
 
 
 def analyze_repository(
     identifier: Annotated[str, typer.Argument(help='PyPI name/ID or a verified GitHub URL.')],
     model: Annotated[Path | None, typer.Option(dir_okay=False, help='Frozen Model A artifact.')] = None,
     input_bundle: Annotated[list[Path] | None, typer.Option(exists=True, dir_okay=False)] = None,
+    official_outcomes: Annotated[list[Path] | None, typer.Option(exists=True, dir_okay=False,
+        help='Reviewed D09 outcome JSONL; retained source hashes and citations are checked.')] = None,
     data_dir: Annotated[Path, typer.Option()] = Path('data'),
     live: Annotated[bool, typer.Option(help='Explicitly acquire current data through T-020.')] = False,
     package: Annotated[str | None, typer.Option(help='Select the PyPI package for a GitHub URL.')] = None,
@@ -57,6 +60,7 @@ def analyze_repository(
             input_bundle if input_bundle is not None else sorted((data_dir / 'analysis_inputs').glob('*.json'))))
         report = ApplicationOrchestrator(
             backend, model_path=model, agent_factory=agent_factory if agents else None,
+            official_status_provider=ReviewedOutcomeStatusProvider(official_outcomes) if official_outcomes else None,
             reports_dir=data_dir / 'reports/analysis' if output is None else None,
         ).analyze_repository(
             identifier, package_name=package, cutoff_at=cutoff_at, mode_requested=mode, purpose=purpose,

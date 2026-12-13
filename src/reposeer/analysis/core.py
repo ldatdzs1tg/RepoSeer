@@ -60,6 +60,7 @@ class CoreFeaturePackage(ContractModel):
     core_coverage_sources: dict[DataGroup, SourceIds]
     official_status: HistoricalOfficialStatus | None = None
     official_evidence: list[AnalysisEvidence] = Field(default_factory=list)
+    limitations: list[NonEmpty] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def check_provenance(self):
@@ -259,6 +260,7 @@ def analyze_core(
         "dependency_impact": None,
         "backtest": None,
         "limitations": [
+            *package.limitations,
             f"The cutoff snapshot contains {len(observed)} of {len(FEATURE_COLUMNS)} CORE feature values."
         ],
     }

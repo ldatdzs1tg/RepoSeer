@@ -2014,7 +2014,7 @@ td:first-child { font-weight: 650; color: var(--text-main); }
   flex-direction: column;
 }
 
-.source-title { font-size: 14px; font-weight: 700; margin-bottom: 10px; display: inline-block; }
+.source-title { font-size: 14px; font-weight: 700; margin-bottom: 10px; display: inline-block; overflow-wrap: anywhere; }
 
 .long-value {
   font-size: 11px;
