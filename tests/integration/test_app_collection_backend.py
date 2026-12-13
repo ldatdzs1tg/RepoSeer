@@ -1,7 +1,7 @@
 """Exercise the T-020 → T-022 adapter using real pipelines and fake HTTP only."""
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import httpx
@@ -33,7 +33,8 @@ def acquisition(tmp_path):
     def handler(request):
         calls.append(request)
         if request.url.host == 'pypi.org':
-            return httpx.Response(200, json={'info': {'name': 'synthetic-demo', 'project_urls': {
+            return httpx.Response(200, json={'info': {'name': 'synthetic-demo',
+                'description': 'A Python toolkit for offline processing.', 'project_urls': {
                 'Home' if options['unmapped'] else 'Homepage' if options['homepage'] else 'Source': 'https://github.com/synthetic/demo'}},
                 'releases': options['release_inventory']})
         if request.url.host == 'api.github.com':
@@ -196,6 +197,23 @@ def test_current_pypi_inventory_supplies_six_release_features_with_raw_lineage(a
     assert saved['core']['limitations'] == bundle.core.limitations
 
 
+def test_quick_homepage_analysis_keeps_release_features_and_context_without_a_configured_model(acquisition):
+    backend, calls, _, options = acquisition
+    options['homepage'] = True
+    options['release_inventory'] = {'1.0': [{'upload_time_iso_8601': '2024-01-01T00:00:00Z'}]}
+    session = ApplicationOrchestrator(backend, clock=lambda: NOW).analyze_quick('synthetic-demo')
+    assert session.report.result_status == 'insufficient_evidence'
+    assert session.report.reason_code == 'model_not_configured'
+    assert 'prediction' not in session.report.model_dump()
+    assert session.bundle.core.snapshot.features.releases_total == 1
+    assert sum(value is not None for value in session.bundle.core.snapshot.features.model_dump().values()) == 6
+    assert session.package.description == 'A Python toolkit for offline processing.'
+    assert session.package.release_count == 1
+    assert session.report.mapping.repo_id == 'github:repository:900000001'
+    assert session.bundle.mapping_evidence == []
+    assert all(call.url.host in {'pypi.org', 'api.github.com'} for call in calls)
+
+
 def test_observed_release_inventory_does_not_override_the_historical_mapping_gate(acquisition):
     backend, _, paths, options = acquisition
     options['release_inventory'] = {'1.0': [{'upload_time_iso_8601': '2024-01-01T00:00:00Z'}]}
@@ -247,3 +265,46 @@ def test_live_external_context_does_not_certify_a_complete_source_census(acquisi
     assert any(row.url.host == 'blog.example' for row in calls)
     manifest = next((paths[0].metadata_dir / 'collection_runs').glob('integration_*.json'))
     assert json.loads(manifest.read_bytes())['child_run_ids']['external_crawl']
+
+
+def test_quick_with_unresolved_mapping_uses_exact_pypi_description_for_research(acquisition):
+    from reposeer.agents import MultiAgentCoordinator
+    from reposeer.agents.provider import ResearchDraft, ResearchInsightDraft
+
+    backend, calls, _, options = acquisition
+    options['unmapped'] = True
+    received = []
+
+    class FakeLLM:
+        model_id = 'test-only'
+
+        def research(self, request):
+            received.append(request)
+            return ResearchDraft(insights=[ResearchInsightDraft(
+                source_ref=request.description_source_refs[0],
+                supporting_quote=request.package_description,
+                statement='The package description describes offline processing.',
+                limitation='Only the supplied package description was examined.',
+            )], information_gaps=[], enrichment_suggestions=[])
+
+    moments = (NOW + timedelta(seconds=index) for index in range(100))
+
+    def clock():
+        return next(moments)
+
+    backend.clock = clock
+    runtime = ApplicationOrchestrator(backend, clock=clock,
+        agent_factory=lambda: MultiAgentCoordinator(FakeLLM(), execution_mode='replay', clock=clock))
+    session = runtime.analyze_quick('synthetic-demo', include_agents=True, include_external_insights=True)
+    assert session.report.result_status == 'mapping_unresolved' and session.report.mapping is None
+    assert session.report.cutoff_at < session.package.source.retrieved_at <= session.report.generated_at
+    assert session.bundle is None and session.package.source.source_url == 'https://pypi.org/pypi/synthetic-demo/json'
+    assert not received and [row.url.host for row in calls] == ['pypi.org']
+    result = runtime.analyze_research(session)
+    assert len(received) == result['provider_calls'] == 2
+    assert all(row.research_questions and row.repo_id is None for row in received)
+    assert all(row.package_description == session.package.description for row in received)
+    assert all(row.description_source_refs == [session.package.source.source_id] for row in received)
+    assert any(row['error_code'] == 'no_usable_text' for row in result['specialists'])
+    assert len(result['report_evidence']) == 2
+    assert [row.url.host for row in calls] == ['pypi.org']

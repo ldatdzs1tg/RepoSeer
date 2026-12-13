@@ -244,13 +244,125 @@ function lock(value) {
   busy = value;
   $('analyze').disabled = value;
   const btnText = $('analyze').querySelector('.btn-text');
-  if (btnText) btnText.textContent = value ? 'Analyzing…' : 'Analyze repository';
+  if (btnText) btnText.textContent = value ? 'Analyzing…' : 'Analyze';
   document.querySelectorAll('.preset-chip, .launch-card').forEach((el) => { el.disabled = value; });
 }
+
+let quickJobId = null;
+let researchController = null;
+
+function resetResearch() {
+  quickJobId = null;
+  researchController?.abort();
+  $('research-result').replaceChildren();
+  $('research-progress').textContent = '';
+  $('research-section').hidden = true;
+  $('research-start').disabled = false;
+  $('package-overview').hidden = true;
+}
+
+function renderOverview(job) {
+  const overview = $('package-overview');
+  overview.replaceChildren();
+  const features = Object.entries(job.features || {});
+  overview.hidden = !job.package && !job.repository_url && !features.length;
+  if (overview.hidden) return;
+  overview.append(node('h3', 'Package overview'));
+  if (job.repository_url) overview.append(link(job.repository_url, 'Verified repository'));
+  const pkg = job.package;
+  if (pkg) {
+    overview.append(row('Observed version', pkg.version ?? 'Unknown'),
+      row('Versions listed in PyPI release history', count(pkg.release_count)),
+      row('Latest observed upload', date(pkg.latest_upload_at)),
+      row('PyPI observed at', date(pkg.source.retrieved_at)));
+    if (pkg.description) overview.append(node('p', pkg.description, 'research-quote'));
+    overview.append(link(pkg.source.source_url, 'PyPI metadata'));
+  }
+  if (features.length) {
+    overview.append(node('h4', 'Available quantitative features'));
+    for (const [name, value] of features) overview.append(row(human(name), count(value)));
+  }
+}
+
+function renderResearch(research) {
+  const container = $('research-result');
+  container.replaceChildren();
+  container.append(node('h3', 'Data quality and limitations'));
+  for (const item of research.data_gaps) container.append(node('p', item.description));
+  for (const message of research.limitations) container.append(node('p', message, 'muted'));
+  const panels = node('div', null, 'research-panels');
+  const names = {
+    maintenance_lifecycle: 'Maintenance & Lifecycle',
+    functional_trend_demand: 'Functional Trend & Demand',
+    alternatives_migration: 'Alternatives & Migration',
+  };
+  for (const specialist of research.specialists) {
+    const panel = node('article', null, 'research-specialist');
+    panel.append(node('h4', names[specialist.agent_kind]));
+    const error = specialist.error_code;
+    const status = error === 'no_usable_text' || error === 'insufficient_evidence' ? 'Insufficient evidence'
+      : error === 'missing_llm_provider' ? 'Agent unavailable'
+      : error ? 'Analysis incomplete' : human(specialist.status);
+    panel.append(node('p', status, 'muted'));
+    if (error) panel.append(node('p', human(error), 'muted'));
+    for (const insight of specialist.insights) {
+      const receipt = research.grounding.find((item) => item.insight_id === insight.insight_id);
+      if (!receipt) continue;
+      panel.append(node('p', insight.statement), node('blockquote', receipt.supporting_quote, 'research-quote'),
+        node('p', insight.limitation, 'muted'));
+      const url = receipt.source_url || research.sources.find((source) => source.source_id === receipt.source_ref)?.source_url;
+      if (url) panel.append(link(url, 'Supporting evidence'));
+    }
+    if (specialist.information_gaps.length) panel.append(node('h5', 'Information gaps'));
+    for (const gap of specialist.information_gaps) {
+      panel.append(node('p', gap.missing_information), node('p', gap.suggested_question, 'muted'));
+    }
+    if (specialist.enrichment_suggestions.length) {
+      panel.append(node('h5', 'Suggested further investigation'));
+      for (const suggestion of specialist.enrichment_suggestions) {
+        panel.append(node('p', suggestion.objective), node('p', suggestion.rationale, 'muted'));
+      }
+    }
+    panels.append(panel);
+  }
+  container.append(panels);
+}
+
+$('research-start').addEventListener('click', async () => {
+  const parent = quickJobId;
+  if (!parent) return;
+  const controller = new AbortController();
+  researchController = controller;
+  const progress = $('research-progress');
+  $('research-start').disabled = true;
+  progress.textContent = 'Submitting AI-assisted analysis…';
+  try {
+    let job = await api('/api/analyses/' + encodeURIComponent(parent) + '/research', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: controller.signal,
+    });
+    const id = job.id;
+    while (['queued', 'running'].includes(job.status) && quickJobId === parent) {
+      progress.textContent = job.status === 'queued' ? 'Research queued…' : 'Analyzing available evidence…';
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      job = await api('/api/analyses/' + encodeURIComponent(id), { signal: controller.signal });
+    }
+    if (quickJobId !== parent || controller.signal.aborted || job.parent_id !== parent || job.id !== id) return;
+    if (job.status !== 'complete' || !job.research) throw new Error('research_failed');
+    renderResearch(job.research);
+    progress.textContent = 'AI-assisted analysis · ' + human(job.research.overall_status);
+  } catch (error) {
+    if (quickJobId === parent && !controller.signal.aborted) {
+      progress.textContent = error.message === 'analysis_queue_full' ? 'The research queue is full. Try again shortly.'
+        : 'AI-assisted analysis could not finish.';
+      $('research-start').disabled = false;
+    }
+  }
+});
 
 async function submit(body, labelHint = '') {
   if (busy) return;
   lock(true);
+  resetResearch();
   $('report').hidden = true;
   $('empty').hidden = true;
   startTimer();
@@ -280,6 +392,11 @@ async function submit(body, labelHint = '') {
     evidenceQuery = '';
     pushHistory(report, reportSource, reportScenarioLabel || labelHint || report.mode_used || report.result_status);
     render();
+    if (reportSource === 'orchestrator' && job.timings) {
+      quickJobId = job.id;
+      $('research-section').hidden = false;
+      renderOverview(job);
+    }
     setPipeline('complete', `Complete · ${reportSource === 'mock' ? 'Synthetic example loaded' : 'Orchestrator returned a validated FinalReport'}.`, '');
   } catch (error) {
     stopTimer();
@@ -349,6 +466,7 @@ function renderHistory(activeId) {
     }
     btn.append(meta, node('span', badgeText, `history-badge ${badgeKind}`.trim()));
     btn.addEventListener('click', () => {
+      resetResearch();
       report = item.report;
       reportSource = item.source;
       reportScenarioLabel = item.source === 'mock' ? item.tag : '';
@@ -373,9 +491,11 @@ $('analysis-form').addEventListener('submit', (event) => {
     identifier: $('identifier').value.trim(),
     mode_requested: $('mode').value,
     purpose: $('purpose').value,
-    include_external_insights: $('insights').checked,
-    include_agents: $('agents').checked,
+    include_external_insights: false,
+    include_agents: false,
     include_dependency_impact: $('impact').checked,
+    package_name: null,
+    cutoff_at: null,
   };
   if ($('package').value.trim()) request.package_name = $('package').value.trim();
   if ($('cutoff').value) request.cutoff_at = new Date(`${$('cutoff').value}Z`).toISOString();
@@ -419,7 +539,10 @@ $('sidebar-report-link')?.addEventListener('click', (e) => {
   }
 });
 
-window.addEventListener('pagehide', () => pollController?.abort());
+window.addEventListener('pagehide', () => {
+  pollController?.abort();
+  researchController?.abort();
+});
 
 // ============================================================================
 // Report Rendering

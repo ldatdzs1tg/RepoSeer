@@ -79,6 +79,20 @@ def test_approved_status_returns_without_collection_or_a_model_and_binds_the_exa
     assert validate_final_report(report.model_dump_json()) == report
 
 
+def test_quick_and_research_keep_reviewed_status_without_creating_a_prediction(approved):
+    path, _ = approved
+    service = runtime(path)
+    session = service.analyze_quick('synthetic-demo', purpose='current_inference')
+    original = session.report.model_dump_json()
+    assert session.report.result_status == 'already_abandoned'
+    assert session.bundle is None
+    research = service.analyze_research(session)
+    assert research['overall_status'] == 'unavailable'
+    assert research['reason'] == 'agent_provider_unavailable'
+    assert session.report.model_dump_json() == original
+    assert {'prediction', 'core_prediction', 'probability'}.isdisjoint(session.report.model_dump())
+
+
 def test_approved_future_plan_and_unconfirmed_archive_are_not_confirmed_cessation(approved):
     path, row = approved
     row['official_events'][0].update(cessation_confirmed=False, effective_at='2027-01-01T00:00:00.000Z')

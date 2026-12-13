@@ -218,7 +218,7 @@ def _core_coverage(
 
 def analyze_core(
     package: CoreFeaturePackage,
-    model_path: str | Path,
+    model_path: str | Path | None,
     *,
     mode_requested: AnalysisMode = "CORE",
     purpose: Literal["current_inference", "retrospective_analysis"] = "retrospective_analysis",
@@ -344,6 +344,12 @@ def analyze_core(
     ):
         return no_score(
             "package_scope_unverified", "Repository activity requires verified package scope."
+        )
+
+    if model_path is None:
+        return no_score(
+            "model_not_configured",
+            "Select an approved compatible Model A artifact to produce a prediction.",
         )
 
     try:

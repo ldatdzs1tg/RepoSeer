@@ -10,6 +10,7 @@ from reposeer.analysis.application_inputs import (
     AnalysisBundle,
     AnalysisInputError,
     AnalyzeRequest,
+    PackageContext,
     ResolvedTarget,
     parse_identifier,
 )
@@ -19,7 +20,7 @@ from reposeer.collection.persistence import write_json_atomic
 from reposeer.collectors.external.crawler.scope import RepositoryScopeEvidence
 from reposeer.collectors.package.release_census import current_release_census
 from reposeer.contracts.analysis import PackageMapping, SourceProvenance
-from reposeer.contracts.identity import format_utc_timestamp
+from reposeer.contracts.identity import format_utc_timestamp, package_id
 from reposeer.contracts.models import Coverage, RawRecord
 from reposeer.features.builder import CORE_DATA_GROUPS
 from reposeer.pipelines.collection import CollectionPipeline
@@ -42,6 +43,45 @@ def observation_source(raw: RawRecord) -> SourceProvenance:
     )
 
 
+def package_context(raw: RawRecord, subject: str) -> PackageContext | None:
+    if (raw.source != 'pypi_json' or raw.package_id != subject
+            or raw.source_url != f'https://pypi.org/pypi/{subject[5:]}/json'):
+        return None
+    info = raw.payload.get('info')
+    if not isinstance(info, dict) or not isinstance(info.get('name'), str):
+        return None
+    try:
+        if package_id(info['name']) != subject:
+            return None
+    except ValueError:
+        return None
+    description = info.get('description')
+    if not isinstance(description, str) or not description.strip():
+        description = None
+    version = info.get('version')
+    releases = raw.payload.get('releases')
+    uploads = []
+    if isinstance(releases, dict):
+        for files in releases.values():
+            for item in files if isinstance(files, list) else ():
+                stamp = item.get('upload_time_iso_8601') if isinstance(item, dict) else None
+                if isinstance(stamp, str):
+                    try:
+                        date = datetime.fromisoformat(stamp)
+                        if date.tzinfo is not None:
+                            uploads.append(format_utc_timestamp(date))
+                    except ValueError:
+                        continue
+    return PackageContext(
+        package_id=subject, source=observation_source(raw),
+        description=description[:2000] if description else None,
+        description_truncated=bool(description and len(description) > 2000),
+        version=version[:128] if isinstance(version, str) else None,
+        release_count=len(releases) if isinstance(releases, dict) else None,
+        latest_upload_at=max(uploads, default=None),
+    )
+
+
 class CollectionAnalysisBackend:
     """Explicit live acquisition in a separate workspace for each application run."""
 
@@ -59,14 +99,20 @@ class CollectionAnalysisBackend:
             subject, _ = parse_identifier(request.package_name)
         return ResolvedTarget(package_id=subject, cutoff_at=request.cutoff_at)
 
+    def partial_context(self, target: ResolvedTarget, analysis_run_id: str) -> PackageContext | None:
+        path = self.data_dir / 'analysis_runs' / analysis_run_id / 'raw/pypi/packages.jsonl'
+        records = JsonlStorage().read_contract_records(path)
+        return next((context for row in records
+                     if (context := package_context(row, target.package_id)) is not None), None)
+
     def collect(self, target: ResolvedTarget, request: AnalyzeRequest,
                 analysis_run_id: str) -> AnalysisBundle:
         paths = StoragePaths(self.data_dir / 'analysis_runs' / analysis_run_id)
-        wants_external = request.include_external_insights or request.include_agents
+        wants_external = request.include_external_insights
         result = self.collection_factory(paths, clock=self.clock).run(
             [target.package_id], mode='live', max_pages=2, max_records=200,
             discovery_max_pages=1, discovery_max_records=30, max_candidates=12,
-            available_external_sources=None if wants_external else [],
+            collect_external=wants_external,
         )
         manifest = json.loads(result.manifest_path.read_bytes())
         entry = next((row for row in manifest['targets']

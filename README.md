@@ -1,6 +1,6 @@
 # RepoSeer: Repository & Open-Source Ecosystem Intelligence
 
-RepoSeer targets the probability that a **PyPI package** has confirmed maintenance abandonment in the next **12 calendar months** after `cutoff_at`. GitHub repositories supply observations; repository inactivity, archived status and LLM statements are candidate evidence, not labels or risk probabilities. This repository implements collection and resolution through T-015, external discovery (T-016) and current external crawling (T-017); features, labels, training and inference remain planned.
+RepoSeer targets the probability that a **PyPI package** has confirmed maintenance abandonment in the next **12 calendar months** after `cutoff_at`. GitHub repositories supply observations; repository inactivity, archived status and LLM statements are candidate evidence, not labels or risk probabilities. The repository includes collection, normalization, feature construction, retrospective model experiments, specialist evidence analysis and CLI/API/UI orchestration. Live analysis can return reviewed known status, partial features or insufficient evidence. Predictive release still requires an eligible frozen model and validated feature coverage.
 
 T-018 adds offline canonical normalization, observation-preserving deduplication and target-specific relevance. T-019 persists processed datasets; T-020 integrates bounded live collection, stored replay and data profiling. See [data normalization and T-019/T-020 handoff](docs/architecture/data_normalization.md).
 
@@ -806,7 +806,20 @@ historical proof return no-score. The existing prepared-feature `analyze` comman
 remains available. See [Python/UI integration, live collection, trust boundaries and
 failure behavior](docs/architecture/application_orchestrator.md).
 
-## Demo UI and HTTP API (T-028)
+## Quick Analysis and AI-assisted Analysis
+
+Click **Analyze** for a bounded package overview, available features and a valid
+score or no-score reason. Quick Analysis runs without LLM credentials. **AI-assisted
+Analysis** starts a second job that reuses source text from the same analysis.
+Specialist panels show grounded findings, data gaps and proposed investigations.
+The workflow uses one package at a time and needs no local dataset.
+
+The [offline demo](frontend/README.md) uses a synthetic bundle, model and replay.
+Run `uv run --frozen reposeer demo-api --live --agent-live` with operator provider
+configuration for live collection and optional AI. Add `--model` only for an
+approved compatible artifact. A release-inactivity artifact targets lack of PyPI
+releases. Model A targets confirmed maintenance cessation. These outputs require
+separate inference policies and release approval.
 
 The standalone [`frontend/`](frontend/README.md) runs separately from
 `reposeer demo-api`. It communicates only through HTTP, so its layout or framework

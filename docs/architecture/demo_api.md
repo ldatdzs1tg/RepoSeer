@@ -1,4 +1,4 @@
-# Demo HTTP API (T-028)
+# Demo HTTP API
 
 The replaceable `frontend/` client and Python backend run in separate processes.
 The server in `reposeer.demo.api` invokes `ApplicationOrchestrator` (T-027) and
@@ -17,6 +17,7 @@ exact server-configured origin (default `http://localhost:5173`).
 | GET | `/api/health` | `200 {"status":"ok","api_version":"1"}` |
 | GET | `/api/scenarios` | `200 {"scenarios":[{"id":"core","label":"CORE prediction"},…]}`; empty when mocks disabled |
 | POST | `/api/analyses` | `202 {"id":"<uuid>","status":"queued","source":"orchestrator"}` |
+| POST | `/api/analyses/<uuid>/research` | `202` research job for a completed Quick Analysis |
 | GET | `/api/analyses/<uuid>` | `200` job object or `404 {"error":"job_not_found"}` |
 | OPTIONS | API paths | `204` preflight for the permitted origin; otherwise `403` |
 
@@ -29,11 +30,11 @@ Submit an orchestrator request:
     "identifier": "synthetic-demo",
     "package_name": null,
     "cutoff_at": null,
-    "mode_requested": "ENHANCED",
-    "purpose": "retrospective_analysis",
-    "include_external_insights": true,
-    "include_agents": true,
-    "include_dependency_impact": true
+    "mode_requested": "CORE",
+    "purpose": "current_inference",
+    "include_external_insights": false,
+    "include_agents": false,
+    "include_dependency_impact": false
   }
 }
 ```
@@ -74,21 +75,32 @@ prediction). `prediction` is absent in official and no-score states. Read
 citations, UTC cutoff, applicability, coverage missingness, report-only exclusions
 and independent dependency-impact scope. Synthetic data must remain labelled.
 
+A completed Quick Analysis can provide `package`, `features`, `repository_url`,
+and `timings` separately from its T-021 report. Submit JSON `{}` to
+`POST /api/analyses/<quick-job-id>/research`. The response contains `id`,
+`parent_id`, `source: "research"` and the job status. Poll the same GET endpoint
+with the child ID. A completed research job includes a supplemental `research`
+object with execution states, grounded insights, gaps, suggestions and sanitized
+diagnostics. The parent report is immutable. Repeated submissions reuse the same
+child while the session is retained. Mock and unfinished jobs return `409`.
+
 ## Failure and execution boundaries
 
 | HTTP code | Error |
 | --- | --- |
 | 403 | `origin_not_allowed` |
 | 404 | `not_found` / `job_not_found` |
+| 409 | `quick_analysis_required` |
 | 413 | `body_limit_16KiB` |
 | 415 | `application_json_required` |
 | 422 | `invalid_submission` |
 | 429 | `analysis_queue_full` |
 
-One worker runs at a time, with at most four queued/running jobs and 32 retained
-jobs; oldest completed jobs expire first. State is in memory and lost on server
-restart. Real orchestrator reports are also persisted under
-`--data-dir/reports/analysis`. Polling every 600–1000 ms is sufficient. CORS uses
+Quick Analysis and research each have one worker and at most four active jobs.
+The server retains up to 32 jobs. Eviction removes completed parent and child jobs
+and their in-memory session together. Reports persist under
+`--data-dir/reports/analysis` and validated research under
+`--data-dir/analysis_runs/<analysis-run-id>/agent_result.json`. Polling every 600–1000 ms is sufficient. CORS uses
 one explicit origin and rejects unapproved browser POSTs; the server binds only
 127.0.0.1. This is a local development adapter without authentication, cancellation,
 distributed job storage or a production deployment guarantee.

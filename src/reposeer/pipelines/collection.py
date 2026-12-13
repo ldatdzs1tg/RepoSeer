@@ -509,7 +509,8 @@ class CollectionPipeline:
             max_pages: int = 2, max_records: int = 200, discovery_sources: Sequence[str] = ("hackernews",),
             discovery_max_pages: int = 1, discovery_max_records: int = 30,
             max_candidates: int = 15, cutoff_at: str | None = None,
-            available_external_sources: Sequence[str] | None = None) -> CollectionPipelineResult:
+            available_external_sources: Sequence[str] | None = None,
+            collect_external: bool = True) -> CollectionPipelineResult:
         parsed = parse_targets(targets)
         validate_configuration(mode=mode, groups=groups, max_pages=max_pages, max_records=max_records,
                                discovery_sources=discovery_sources, discovery_max_pages=discovery_max_pages,
@@ -549,7 +550,7 @@ class CollectionPipeline:
                         work.setdefault(key, target)
                 mapped = {key[0] for key in work if key[1] is not None}
                 for (repo_id, subject), target in work.items():
-                    if subject is None and repo_id in mapped:
+                    if not collect_external or subject is None and repo_id in mapped:
                         continue
                     try:
                         with ExitStack() as target_stack:
@@ -566,6 +567,7 @@ class CollectionPipeline:
                 if not any(entry["stage"] == stage and entry["target"] == target["normalized_target"]
                            for entry in manifest["stages"]):
                     reason = ("stored_mode_no_network" if mode == "stored" else
+                              "external_not_requested" if not collect_external else
                               "shared_repository_context" if target["repo_id"] else "identity_unresolved")
                     target["discovery_status" if stage == "external_discovery" else "crawler_status"] = "skipped"
                     self._stage(manifest, target["normalized_target"], stage, "skipped",

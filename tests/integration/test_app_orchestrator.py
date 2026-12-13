@@ -488,3 +488,31 @@ def test_report_persistence_failure_keeps_the_validated_result(bundle, tmp_path)
     assert report.prediction.probability == 0.5
     assert any('report_persistence_failed' in row for row in report.limitations)
     assert blocked.read_text() == 'existing user file'
+
+
+def test_application_research_routes_relevant_documents_by_topic_with_bounds(bundle):
+    from reposeer.analysis.agent_reporting import agent_request
+    from reposeer.analysis.data_gaps import assess_data_gaps
+    from reposeer.contracts.identity import article_id, text_sha256
+
+    session = service(bundle).analyze_quick('synthetic-demo')
+    original = bundle.external.documents[0]
+    documents = []
+    for index, text in enumerate(('Release notes and maintainer updates.', 'Documentation and tutorial.',
+                                 'Explicit migration and compatibility.', 'Unrelated subject.')):
+        url = f'https://example.test/source/{index}'
+        content = text + ' Future detail.' * 250
+        article = original.article.model_copy(update={'canonical_url': url, 'article_id': article_id(url),
+            'title': text, 'content_text': content, 'content_sha256': text_sha256(content)})
+        relevance = original.relevance.model_copy(update={'decision': 'irrelevant' if index == 3 else 'relevant',
+            'article_id': article.article_id, 'content_sha256': article.content_sha256})
+        documents.append(original.model_copy(update={'article': article, 'relevance': relevance, 'query_intent': 'context'}))
+    bundle.agents = None
+    bundle.external = bundle.external.model_copy(update={'documents': documents})
+    request = agent_request(bundle, session.analysis_run_id, report=session.report,
+                            gaps=assess_data_gaps(session.report, None))
+    assert [len(row.candidates) for row in request.research_requests] == [1, 1, 1]
+    assert [row.candidates[0].source_url for row in request.research_requests] == [
+        f'https://example.test/source/{index}' for index in range(3)]
+    assert all(len(row.candidates[0].text_excerpt) == 2000 and row.research_questions for row in request.research_requests)
+    assert request.intake_summary.truncated_excerpts == 3

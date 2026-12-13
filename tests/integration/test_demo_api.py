@@ -230,3 +230,67 @@ def test_cli_rejects_conflicting_or_unusable_configuration():
         ['--origin', '*'],
     ]:
         assert runner.invoke(app, ['demo-api', *args]).exit_code == 2
+
+
+def test_slow_research_keeps_quick_worker_available_and_duplicate_requests_reuse_job(tmp_path):
+    from reposeer.agents import MultiAgentCoordinator
+    from reposeer.agents.provider import ProviderError, ReplayBundle, ReplaySpecialistLLM
+
+    started, release = threading.Event(), threading.Event()
+    calls = []
+    examples = ROOT / 'examples/application'
+    replay = ReplayBundle.model_validate_json((examples / 'synthetic_agent_replay.json').read_bytes())
+
+    class SlowReplay(ReplaySpecialistLLM):
+        def research(self, request):
+            calls.append(request.agent_kind)
+            if request.agent_kind == 'maintenance_lifecycle':
+                started.set()
+                assert release.wait(5)
+                raise ProviderError('llm_incomplete_output')
+            return super().research(request)
+
+    runtime = ApplicationOrchestrator(StoredAnalysisBackend.from_files([examples / 'synthetic_bundle.json']),
+        agent_factory=lambda: MultiAgentCoordinator(SlowReplay(replay), execution_mode='replay'),
+        data_dir=tmp_path)
+    with running_api(runtime) as (client, _):
+        body = {'source': 'orchestrator', 'request': {'identifier': 'synthetic-demo'}}
+        parent = wait_job(client, client.post('/api/analyses', json=body).json()['id'])
+        assert parent['report']['result_status'] != 'predicted' and not calls
+        path = '/api/analyses/' + parent['id'] + '/research'
+        assert client.post(path, json={'model': '/private/model'}).status_code == 422
+        research_id = client.post(path, json={}).json()['id']
+        try:
+            assert started.wait(3)
+            assert client.post(path, json={}).json()['id'] == research_id
+            other = wait_job(client, client.post('/api/analyses', json=body).json()['id'])
+            assert other['status'] == 'complete'
+            assert client.get('/api/analyses/' + research_id).json()['status'] == 'running'
+        finally:
+            release.set()
+        job = wait_job(client, research_id)
+        result = job['research']
+        assert job['parent_id'] == parent['id']
+        assert result['overall_status'] == 'partial' and result['provider_calls'] == len(calls) == 3
+        assert sum(bool(row['insights']) for row in result['specialists']) == 2
+        assert any(row['error_code'] == 'llm_incomplete_output' and row['information_gaps']
+                   for row in result['specialists'])
+        assert client.post(path, json={}).json()['id'] == research_id
+        assert client.get('/api/analyses/' + parent['id']).json() == parent
+        artifact = tmp_path / 'analysis_runs' / parent['report']['analysis_run_id'] / 'agent_result.json'
+        assert artifact.is_file()
+        assert client.post('/api/analyses/00000000-0000-0000-0000-000000000001/research', json={}).status_code == 404
+        mock = wait_job(client, client.post('/api/analyses', json={'source': 'mock', 'scenario': 'core'}).json()['id'])
+        assert client.post('/api/analyses/' + mock['id'] + '/research', json={}).status_code == 409
+
+
+def test_unconfigured_research_returns_unavailable_and_preserves_quick_report():
+    with running_api() as (client, _):
+        parent = wait_job(client, client.post('/api/analyses', json={
+            'source': 'orchestrator', 'request': {'identifier': 'synthetic-demo'},
+        }).json()['id'])
+        path = '/api/analyses/' + parent['id']
+        job = wait_job(client, client.post(path + '/research', json={}).json()['id'])
+        assert job['status'] == 'complete' and job['research']['overall_status'] == 'unavailable'
+        assert job['research']['provider_calls'] == 0
+        assert client.get(path).json() == parent

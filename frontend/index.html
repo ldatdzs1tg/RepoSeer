@@ -8,8 +8,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=reviewed-status-v1">
-  <script type="module" src="app.js?v=reviewed-status-v1"></script>
+  <link rel="stylesheet" href="styles.css?v=mvp-integration-20261213">
+  <script type="module" src="app.js?v=mvp-integration-20261213"></script>
 </head>
 <body>
   <div class="ambient-bg" aria-hidden="true">
@@ -138,7 +138,7 @@
             </label>
             <button id="analyze" type="submit" class="primary">
               <svg class="btn-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-              <span class="btn-text">Analyze repository</span>
+              <span class="btn-text">Analyze</span>
             </button>
           </div>
 
@@ -162,7 +162,7 @@
               <span class="label-text">Purpose</span>
               <select id="purpose">
                 <option value="retrospective_analysis">Retrospective analysis</option>
-                <option value="current_inference">Current inference</option>
+                <option value="current_inference" selected>Current inference</option>
               </select>
             </label>
             <label>
@@ -177,16 +177,6 @@
 
           <div class="form-footer">
             <div class="checks">
-              <label class="switch-control">
-                <input type="checkbox" id="insights">
-                <span class="switch-track"><span class="switch-thumb"></span></span>
-                <span class="switch-label">External insights</span>
-              </label>
-              <label class="switch-control">
-                <input type="checkbox" id="agents">
-                <span class="switch-track"><span class="switch-thumb"></span></span>
-                <span class="switch-label">Specialist agents</span>
-              </label>
               <label class="switch-control">
                 <input type="checkbox" id="impact">
                 <span class="switch-track"><span class="switch-thumb"></span></span>
@@ -288,6 +278,12 @@
           </div>
         </div>
 
+        <section class="panel research-section" id="package-overview" aria-label="Package overview" hidden></section>
+        <section class="panel research-section" id="research-section" aria-label="AI-assisted Analysis" hidden>
+          <button type="button" class="secondary" id="research-start">AI-assisted Analysis</button>
+          <p id="research-progress" role="status" aria-live="polite"></p>
+          <div id="research-result"></div>
+        </section>
         <section id="details" class="panel details" role="tabpanel" aria-labelledby="tab-evidence"></section>
       </section>
 

@@ -2336,3 +2336,13 @@ footer {
     transition-duration: 0.01ms !important;
   }
 }
+
+.research-section { margin-block: 1.25rem; padding: 1.25rem; }
+.research-panels {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+}
+.research-specialist { border: 1px solid var(--border); border-radius: 0.75rem; padding: 1rem; }
+.research-specialist h4, .research-specialist h5 { margin: 0.75rem 0 0.4rem; }
+.research-quote { white-space: pre-wrap; overflow-wrap: anywhere; }

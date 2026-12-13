@@ -3,7 +3,9 @@
 import hashlib
 import json
 from collections.abc import Callable
+from copy import copy
 from datetime import UTC, datetime
+from time import perf_counter
 from typing import Annotated, Literal, Protocol
 
 from pydantic import Field, ValidationError, model_validator
@@ -207,7 +209,7 @@ def _key(value) -> str:
 def _reason(error: Exception) -> str:
     allowed = PROVIDER_ERROR_CODES | {
         'replay_response_missing', 'replay_review_missing', 'llm_call_budget_exhausted',
-        'missing_llm_provider',
+        'missing_llm_provider', 'research_deadline_exceeded',
     }
     if isinstance(error, ProviderError) and str(error) in allowed:
         return str(error)
@@ -264,6 +266,16 @@ class MultiAgentCoordinator:
         self.max_candidates = max_candidates_per_agent
         self.max_excerpt, self.max_output_items = max_excerpt_chars, max_output_items
 
+    def analyze_research(self, request: MultiAgentRunRequest) -> MultiAgentRunResult:
+        coordinator = copy(self)
+        coordinator.max_llm_calls = min(self.max_llm_calls, 3)
+        coordinator.max_review_calls = 0
+        coordinator.max_candidates = min(self.max_candidates, 3)
+        coordinator.max_excerpt = min(self.max_excerpt, 2000)
+        coordinator.max_output_items = min(self.max_output_items, 3)
+        coordinator.research_deadline = perf_counter() + 90
+        return coordinator.analyze(request.model_copy(update={'strict_requests': []}))
+
     def analyze(self, request: MultiAgentRunRequest) -> MultiAgentRunResult:
         request = MultiAgentRunRequest.model_validate(request.model_dump())
         now = self.clock()
@@ -288,10 +300,17 @@ class MultiAgentCoordinator:
                 raise ProviderError('missing_llm_provider')
             if calls >= self.max_llm_calls:
                 raise ProviderError('llm_call_budget_exhausted')
+            deadline = getattr(self, 'research_deadline', None)
+            remaining = deadline - perf_counter() if deadline is not None else None
+            if remaining is not None and remaining <= 0:
+                raise ProviderError('research_deadline_exceeded')
             calls += 1
             existing = getattr(self.llm, 'call_diagnostics', None)
             offset = len(existing) if isinstance(existing, list) else None
             try:
+                bounded_research = getattr(self.llm, 'research_with_timeout', None)
+                if method == 'research' and remaining is not None and bounded_research is not None:
+                    return bounded_research(data.model_copy(deep=True), remaining)
                 return getattr(self.llm, method)(data.model_copy(deep=True))
             finally:
                 latest = getattr(self.llm, 'call_diagnostics', None)
@@ -318,7 +337,8 @@ class MultiAgentCoordinator:
                 'text_excerpt': c.text_excerpt[:self.max_excerpt] if c.text_excerpt is not None else None
             }) for c in ordered[:self.max_candidates]]
             bounded = ResearchHandoffRequest.model_validate(dict(child.model_dump(), candidates=[
-                c.model_dump() for c in candidates]))
+                c.model_dump() for c in candidates],
+                package_description=child.package_description[:self.max_excerpt] if child.package_description else None))
             if len(ordered) > len(candidates):
                 reject('research', kind, child.request_id, 'candidate_budget_exhausted', len(ordered) - len(candidates))
             truncated = sum(c.text_excerpt is not None and len(c.text_excerpt) > self.max_excerpt for c in ordered[:self.max_candidates])

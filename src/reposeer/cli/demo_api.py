@@ -49,14 +49,17 @@ def demo_api(
             if not providers:
                 providers.append(create_specialist_llm())
             provider = providers[0]
-        return MultiAgentCoordinator(provider, execution_mode='live' if agent_live else 'replay')
+            provider.call_diagnostics.clear()
+        return MultiAgentCoordinator(provider, execution_mode='live' if agent_live else 'replay',
+                                     max_llm_calls=3, max_review_calls=0,
+                                     max_candidates_per_agent=3, max_excerpt_chars=2000, max_output_items=3)
     try:
         backend = CollectionAnalysisBackend(data_dir) if live else StoredAnalysisBackend.from_files(
             input_bundle if input_bundle is not None else sorted((data_dir / 'analysis_inputs').glob('*.json')))
         jobs = AnalysisJobs(ApplicationOrchestrator(backend, model_path=model,
             official_status_provider=ReviewedOutcomeStatusProvider(official_outcomes) if official_outcomes else None,
             agent_factory=agent_factory if agent_replay or agent_live else None,
-            reports_dir=data_dir / 'reports/analysis'), mock_dir)
+            reports_dir=data_dir / 'reports/analysis', data_dir=data_dir), mock_dir)
         server = make_server(jobs, port, origin)
         typer.echo(f'RepoSeer API ready: http://127.0.0.1:{port}/api/health; frontend origin: {origin}')
         server.serve_forever(poll_interval=0.2)

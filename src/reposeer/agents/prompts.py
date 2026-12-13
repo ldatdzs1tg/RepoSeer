@@ -4,7 +4,7 @@ from typing import Literal
 
 from reposeer.contracts.specialist_agents import Specialist
 
-PROMPT_VERSION = "0.2.1"
+PROMPT_VERSION = "0.2.2"
 
 
 COMMON_PROMPT = """
@@ -692,8 +692,8 @@ Use null only for fields explicitly allowing null.
 Do not add explanatory prose outside the structured output.
 Do not add Markdown fences or extra fields.
 
-Prefer a small number of distinct, well-supported insights
-and targeted enrichment suggestions over verbose repetition.
+Return at most three items per list. Keep each insight to one claim.
+Prefer distinct, well-supported insights and targeted enrichment suggestions.
 
 Use concise statements and limitations.
 Never sacrifice schema correctness for output quantity.

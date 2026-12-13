@@ -7,13 +7,14 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from time import perf_counter
 from typing import Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from reposeer.analysis.application import ApplicationOrchestrator
-from reposeer.analysis.application_inputs import AnalysisInputError, AnalyzeRequest
+from reposeer.analysis.application_inputs import AnalysisInputError, AnalysisSession, AnalyzeRequest
 from reposeer.contracts.analysis import validate_final_report
 
 SCENARIOS = {
@@ -34,7 +35,7 @@ class Submission(BaseModel):
 
 
 class AnalysisJobs:
-    """One worker, bounded retention, validated reports, sanitized public failures."""
+    """Independent single-worker queues with bounded session retention."""
 
     def __init__(self, orchestrator: ApplicationOrchestrator, mock_dir: Path | None = None):
         self.orchestrator = orchestrator
@@ -44,7 +45,38 @@ class AnalysisJobs:
                 self.mocks[key] = validate_final_report((mock_dir / filename).read_bytes()).model_dump(mode='json')
         self.jobs: dict[str, dict] = {}
         self.lock = threading.Lock()
-        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='reposeer-analysis')
+        self.sessions: dict[str, AnalysisSession] = {}
+        self.quick_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='reposeer-quick')
+        self.research_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='reposeer-research')
+
+    def _reserve(self, *, research: bool, protect: str | None = None) -> None:
+        active = {'queued', 'running'}
+        if sum(job['status'] in active and self._is_research(job) == research
+               for job in self.jobs.values()) >= 4:
+            raise OverflowError('analysis_queue_full')
+        while len(self.jobs) >= 32:
+            # Evict completed parents and their children together so a surviving
+            # parent cannot accidentally submit a second research task.
+            for key, job in self.jobs.items():
+                if key == protect or 'parent_id' in job or job['status'] in active:
+                    continue
+                children = [child for child, row in self.jobs.items() if row.get('parent_id') == key]
+                if any(self.jobs[child]['status'] in active for child in children):
+                    continue
+                break
+            else:
+                raise OverflowError('analysis_queue_full')
+            for old in [key, *children]:
+                del self.jobs[old]
+                self.sessions.pop(old, None)
+
+    @staticmethod
+    def _is_research(job: dict) -> bool:
+        return job['source'] == 'research' or bool(job.get('_combined'))
+
+    @staticmethod
+    def _public(job: dict) -> dict:
+        return {key: value for key, value in job.items() if not key.startswith('_')}
 
     def submit(self, submission: Submission) -> dict:
         if submission.source == 'mock':
@@ -52,32 +84,86 @@ class AnalysisJobs:
                 raise ValueError('invalid_mock_scenario')
         elif submission.request is None or submission.scenario is not None:
             raise ValueError('analysis_request_required')
+        combined = bool(submission.request and submission.request.include_agents)
         with self.lock:
-            if sum(j['status'] in ('queued', 'running') for j in self.jobs.values()) >= 4:
-                raise OverflowError('analysis_queue_full')
-            while len(self.jobs) >= 32:
-                oldest = next((key for key, job in self.jobs.items() if job['status'] in ('complete', 'failed')), None)
-                if oldest is None:
-                    raise OverflowError('analysis_queue_full')
-                del self.jobs[oldest]
+            self._reserve(research=combined)
             job_id = str(uuid4())
-            self.jobs[job_id] = {'id': job_id, 'status': 'queued', 'source': submission.source}
-            response = dict(self.jobs[job_id])
-        self.executor.submit(self._run, job_id, submission)
+            self.jobs[job_id] = {'id': job_id, 'status': 'queued', 'source': submission.source,
+                                 '_combined': combined}
+            response = self._public(self.jobs[job_id])
+        executor = self.research_executor if combined else self.quick_executor
+        executor.submit(self._run, job_id, submission)
         return response
+
+    def submit_research(self, parent_id: str) -> dict:
+        with self.lock:
+            parent = self.jobs.get(parent_id)
+            if parent is None:
+                raise KeyError('job_not_found')
+            session = self.sessions.get(parent_id)
+            if parent['status'] != 'complete' or session is None:
+                raise ValueError('quick_analysis_required')
+            existing = next((job for job in self.jobs.values() if job.get('parent_id') == parent_id), None)
+            if existing:
+                return self._public(existing)
+            self._reserve(research=True, protect=parent_id)
+            job_id = str(uuid4())
+            job = {'id': job_id, 'parent_id': parent_id, 'status': 'queued', 'source': 'research'}
+            self.jobs[job_id] = job
+            response = dict(job)
+        self.research_executor.submit(self._run_research, job_id, session, perf_counter())
+        return response
+
+    def _run_research(self, job_id: str, session: AnalysisSession, queued_at: float) -> None:
+        started = perf_counter()
+        with self.lock:
+            self.jobs[job_id]['status'] = 'running'
+        try:
+            result = self.orchestrator.analyze_research(session)
+            payload = {'status': 'complete', 'research': result}
+        except Exception:
+            payload = {'status': 'failed', 'error': 'research_failed'}
+        payload['timings'] = {
+            'research_queue_duration_ms': round((started - queued_at) * 1000),
+            'research_total_duration_ms': round((perf_counter() - started) * 1000),
+        }
+        with self.lock:
+            self.jobs[job_id].update(payload)
 
     def _run(self, job_id: str, submission: Submission) -> None:
         with self.lock:
             self.jobs[job_id]['status'] = 'running'
+        started = perf_counter()
+        session = None
         try:
             if submission.source == 'mock':
                 report = self.mocks[submission.scenario]
             else:
                 options = submission.request.model_dump(exclude={'identifier'})
-                report = self.orchestrator.analyze_repository(submission.request.identifier, **options)
-            payload = validate_final_report(report).model_dump(mode='json')
+                if not (submission.request.include_agents or submission.request.include_external_insights) and hasattr(self.orchestrator, 'analyze_quick'):
+                    session = self.orchestrator.analyze_quick(submission.request.identifier, **options)
+                    report = session.report
+                else:
+                    report = self.orchestrator.analyze_repository(submission.request.identifier, **options)
+            payload = {'report': validate_final_report(report).model_dump(mode='json')}
+            if session is not None:
+                payload['timings'] = {
+                    'quick_collection_duration_ms': session.collection_duration_ms,
+                    'quick_total_duration_ms': round((perf_counter() - started) * 1000),
+                }
+                if session.package is not None:
+                    payload['package'] = session.package.model_dump(mode='json', exclude={'description_truncated'})
+                if session.bundle:
+                    payload['features'] = session.bundle.core.snapshot.features.model_dump(exclude_none=True)
+                if session.report.mapping:
+                    url = next((row.source_url for row in session.report.sources
+                                if row.source == 'github_rest' and row.source_id in session.report.mapping.source_ids), None)
+                    if url:
+                        payload['repository_url'] = str(url)
             with self.lock:
-                self.jobs[job_id].update(status='complete', report=payload)
+                if session is not None:
+                    self.sessions[job_id] = session
+                self.jobs[job_id].update(status='complete', **payload)
         except AnalysisInputError as error:
             safe_code = str(error)
             if safe_code not in {'github_mapping_unresolved', 'github_package_selection_required',
@@ -93,10 +179,11 @@ class AnalysisJobs:
     def get(self, job_id: str) -> dict | None:
         with self.lock:
             job = self.jobs.get(job_id)
-            return dict(job) if job else None
+            return self._public(job) if job else None
 
     def close(self) -> None:
-        self.executor.shutdown(wait=True, cancel_futures=True)
+        self.quick_executor.shutdown(wait=True, cancel_futures=True)
+        self.research_executor.shutdown(wait=True, cancel_futures=True)
 
 
 def make_server(jobs: AnalysisJobs, port: int = 8765,
@@ -165,7 +252,9 @@ def make_server(jobs: AnalysisJobs, port: int = 8765,
             if self.headers.get('Origin') not in (None, allowed_origin):
                 self.respond(403, {'error': 'origin_not_allowed'})
                 return
-            if self.path != '/api/analyses':
+            parts = self.path.split('/')
+            research = len(parts) == 5 and parts[:3] == ['', 'api', 'analyses'] and parts[4] == 'research'
+            if self.path != '/api/analyses' and not research:
                 self.respond(404, {'error': 'not_found'})
                 return
             if self.headers.get('Content-Type', '').split(';')[0].strip() != 'application/json':
@@ -178,10 +267,19 @@ def make_server(jobs: AnalysisJobs, port: int = 8765,
                     return
                 body = self.rfile.read(length)
                 self._body_consumed = True
-                submission = Submission.model_validate_json(body)
-                result = jobs.submit(submission)
-            except (ValueError, ValidationError):
-                self.respond(422, {'error': 'invalid_submission'})
+                if research:
+                    if json.loads(body) != {} or str(UUID(parts[3])) != parts[3]:
+                        raise ValueError('invalid_submission')
+                    result = jobs.submit_research(parts[3])
+                else:
+                    result = jobs.submit(Submission.model_validate_json(body))
+            except KeyError:
+                self.respond(404, {'error': 'job_not_found'})
+            except (ValueError, ValidationError) as error:
+                if str(error) == 'quick_analysis_required':
+                    self.respond(409, {'error': 'quick_analysis_required'})
+                else:
+                    self.respond(422, {'error': 'invalid_submission'})
             except OverflowError:
                 self.respond(429, {'error': 'analysis_queue_full'})
             else:
