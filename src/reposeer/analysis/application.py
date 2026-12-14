@@ -447,7 +447,12 @@ class ApplicationOrchestrator:
                                     if (item := package_context(raw, target.package_id)) is not None), None)
                 loader = getattr(self.backend, 'partial_context', None)
                 _, repository = parse_identifier(request.identifier)
-                if context is None and loader and repository is None:
+                sources_unavailable = getattr(report, 'reason_code', None) == 'collection_stage_failed'
+                # An explicitly selected package can still have a valid PyPI observation
+                # when GitHub cannot verify the mapping. A rejected mapping stays rejected.
+                if context is None and loader and (
+                    repository is None or (request.package_name is not None and sources_unavailable)
+                ):
                     context = loader(target, run_id)
             except (OSError, ValueError, TypeError):
                 pass
@@ -509,11 +514,12 @@ class ApplicationOrchestrator:
                                   clock=self.clock, analysis_run_id=run_id)
         except AnalysisInputError as error:
             codes = {'package_repository_mapping_unresolved', 'requested_repository_does_not_match_package'}
-            allowed = codes | {'reviewed_core_input_unavailable', 'core_features_unavailable',
-                               'unsupported_repository', 'collection_stage_failed', 'snapshot_raw_lineage_unavailable'}
+            source_failures = {'collection_stage_failed', 'collection_failed', 'pypi_evidence_unavailable'}
+            allowed = codes | source_failures | {'reviewed_core_input_unavailable', 'core_features_unavailable',
+                                                  'unsupported_repository', 'snapshot_raw_lineage_unavailable'}
             reason = str(error) if str(error) in allowed else 'collection_failed'
             status = ('mapping_unresolved' if reason in codes else 'unsupported' if reason == 'unsupported_repository'
-                      else 'failed' if reason in {'collection_stage_failed', 'collection_failed'} else 'insufficient_evidence')
+                      else 'failed' if reason in source_failures else 'insufficient_evidence')
             return finish(self._no_score(base, reason, status=status), None)
         except Exception:
             return finish(self._no_score(base, 'collection_or_core_analysis_failed', status='failed'), None)

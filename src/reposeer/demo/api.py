@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from reposeer.analysis.application import ApplicationOrchestrator
 from reposeer.analysis.application_inputs import AnalysisInputError, AnalysisSession, AnalyzeRequest
 from reposeer.contracts.analysis import validate_final_report
+from reposeer.contracts.identity import canonical_github_url
 
 SCENARIOS = {
     'core': ('CORE prediction', 'final_report_core.json'),
@@ -159,7 +160,14 @@ class AnalysisJobs:
                     url = next((row.source_url for row in session.report.sources
                                 if row.source == 'github_rest' and row.source_id in session.report.mapping.source_ids), None)
                     if url:
-                        payload['repository_url'] = str(url)
+                        repository_url = str(url)
+                        api_root = 'https://api.github.com/repos/'
+                        if repository_url.startswith(api_root):
+                            try:
+                                repository_url = canonical_github_url(repository_url.removeprefix(api_root))
+                            except ValueError:
+                                pass  # Keep a reviewed legacy source URL as supplied.
+                        payload['repository_url'] = repository_url
                 # Preview is optional and uses only the validated Quick Analysis session.
                 try:
                     _, gaps, _, audit = self.orchestrator.prepare_research(session)

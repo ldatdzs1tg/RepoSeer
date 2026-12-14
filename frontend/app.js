@@ -1030,6 +1030,7 @@ const PREDICTION_REASONS = {
   reviewed_core_input_unavailable: 'The server has no reviewed analysis input for this package and cutoff.',
   core_features_unavailable: 'The required package measurements could not be built.',
   snapshot_raw_lineage_unavailable: 'The measurements could not be linked to their original observations.',
+  pypi_evidence_unavailable: 'PyPI metadata could not be retrieved. Check the package name or try again when PyPI is reachable.',
   collection_stage_failed: 'Package data collection could not finish.',
   collection_failed: 'Package data collection could not finish.',
   collection_or_core_analysis_failed: 'Package observations could not be prepared for prediction.',

@@ -4,7 +4,7 @@ from typing import Literal
 
 from reposeer.contracts.specialist_agents import Specialist
 
-PROMPT_VERSION = "0.2.3"
+PROMPT_VERSION = "0.2.4"
 
 
 COMMON_PROMPT = """
@@ -619,8 +619,11 @@ For each insight:
 3. Write a statement genuinely supported by that quote.
 4. State a concrete limitation or uncertainty.
 
-A quote from one source cannot establish an unsupported
-claim requiring other sources.
+Read each supporting quote on its own. Include the full clause that
+supports the statement and preserve qualifiers about versions, conditions,
+dependency scope, or planned versus released behavior. If a detail only
+appears outside the selected quote, expand the contiguous quote or omit
+that detail from the statement.
 
 When multiple independent observations matter, produce
 separate grounded insights. Do not invent a combined

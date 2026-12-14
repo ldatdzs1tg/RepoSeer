@@ -705,6 +705,7 @@ main {
 }
 
 .topbar-breadcrumb {
+  min-width: 0;
   font-size: 13px;
   color: var(--text-muted);
   display: flex;
@@ -712,9 +713,16 @@ main {
   gap: 8px;
 }
 
-.crumb-sep { opacity: 0.45; }
-.topbar-breadcrumb .current { color: var(--text-main); font-weight: 650; }
-.topbar-actions { display: flex; align-items: center; gap: 12px; }
+.crumb-sep { opacity: 0.45; flex-shrink: 0; }
+.topbar-breadcrumb .current {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-main);
+  font-weight: 650;
+}
+.topbar-actions { display: flex; flex-shrink: 0; align-items: center; gap: 12px; }
 
 .connection {
   font-size: 12px;

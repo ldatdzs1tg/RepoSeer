@@ -188,7 +188,7 @@ def test_three_specialists_grounded_replay_is_deterministic_and_preserves_inputs
     assert request.model_dump_json() == before
     assert result.execution_mode == 'replay' and result.overall_status == 'complete'
     assert result.provider_calls == 3 and result.model_version == 'synthetic-replay-only'
-    assert result.prompt_version == PROMPT_VERSION == '0.2.3'
+    assert result.prompt_version == PROMPT_VERSION == '0.2.4'
     assert result.schema_version == '0.1.0'
     assert result.strict_responses == result.validated_signal_candidates == []
     assert [r.agent_kind for r in result.research_responses] == list(SPECIALISTS)
@@ -382,7 +382,7 @@ def test_strict_offsets_are_built_from_sources_and_untrusted_receipts_stay_repor
     result = run(request, FakeProvider(ReplayBundle.model_validate(bundle)))
     response = result.strict_responses[0]
     assert validate_agent_pair(request.strict_requests[0], response) == response
-    assert response.prompt_version == '0.2.3' and response.schema_version == '0.1.0'
+    assert response.prompt_version == '0.2.4' and response.schema_version == '0.1.0'
     citation = response.signals[0].citations[0]
     assert citation.start_offset == 254 and citation.end_offset == 254 + len(citation.quote)
     candidate = result.validated_signal_candidates[0]
@@ -685,10 +685,12 @@ def test_prompt_v2_composes_common_role_and_distinct_tasks_for_exactly_three_spe
         'functional_trend_demand': 'Functional Trend & Demand',
         'alternatives_migration': 'Alternatives & Migration',
     }
-    assert PROMPT_VERSION == prompts.PROMPT_VERSION == '0.2.3'
+    assert PROMPT_VERSION == prompts.PROMPT_VERSION == '0.2.4'
     assert set(prompts.ROLE_PROMPTS) == set(SPECIALISTS) == set(SIGNAL_TYPES)
     research = ' '.join(prompts.RESEARCH_TASK_PROMPT.split())
     assert '<exact_quote_requirements>' in research
+    assert 'Read each supporting quote on its own.' in research
+    assert 'dependency scope, or planned versus released behavior.' in research
     assert 'Preserve original wording, capitalization, punctuation, Unicode, and whitespace.' in research
     assert 'Do not paraphrase, normalize, reconstruct, combine non-adjacent spans, or insert ellipses.' in research
     assert '<structured_output_requirements>' in research
@@ -820,7 +822,7 @@ def test_scheduled_support_replay_retains_future_plan_as_provisional_status_lead
     signal = response.signals[0]
     assert signal.announced_at <= response.cutoff_at < signal.effective_at
     assert signal.proposed_use == 'status_candidate'
-    assert response.prompt_version == '0.2.3' and response.schema_version == '0.1.0'
+    assert response.prompt_version == '0.2.4' and response.schema_version == '0.1.0'
     assert result.validated_signal_candidates[0].disposition == 'report_only'
     assert result.validated_signal_candidates[0].e2_eligible is False
     assert 'official_status' not in result.model_dump()
@@ -1435,7 +1437,7 @@ def test_cli_trace_metadata_flows_through_existing_diagnostics_only(trace_direct
     assert len(result.research_grounding) == 3
     assert all(d.trace_status == 'stored' and Path(d.trace_file).exists() for d in result.provider_call_diagnostics)
     assert 'raw_output_text' not in result.model_dump_json()
-    assert result.prompt_version == '0.2.3' and result.schema_version == '0.1.0'
+    assert result.prompt_version == '0.2.4' and result.schema_version == '0.1.0'
 
 
 def test_compact_refuses_existing_audit_and_duplicate_plan_keys(tmp_path):
@@ -1474,3 +1476,59 @@ def test_incomplete_raw_metadata_skips_parsing_without_trace(tmp_path):
     assert diagnostic.reasoning_tokens == 7123 and diagnostic.output_tokens == 8000
     assert diagnostic.input_tokens is None and diagnostic.total_tokens is None
     assert len(calls) == 1 and not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize('slow', [False, True])
+def test_live_research_enforces_remaining_wall_clock_budget(monkeypatch, slow):
+    import asyncio
+
+    import httpx
+
+    from reposeer.agents.provider import OpenRouterSpecialistLLM, ProviderError
+
+    sdk = pytest.importorskip('openai', reason='requires the optional functional SDK')
+    async_client = sdk.AsyncOpenAI
+    observed = {}
+
+    async def transport(request):
+        observed['calls'] = observed.get('calls', 0) + 1
+        observed['body'] = json.loads(request.content)
+        if slow:
+            try:
+                await asyncio.sleep(10)
+            finally:
+                observed['cancelled'] = True
+        return httpx.Response(200, json={
+            'id': 'resp_deadline_test', 'object': 'response', 'created_at': 0,
+            'status': 'completed', 'model': 'test-deadline-model',
+            'output': [{'id': 'msg_test', 'type': 'message', 'role': 'assistant', 'status': 'completed',
+                        'content': [{'type': 'output_text', 'annotations': [], 'text': json.dumps({
+                            'insights': [], 'information_gaps': [], 'enrichment_suggestions': [],
+                        })}]}],
+        })
+
+    def async_factory(**options):
+        observed['max_retries'] = options['max_retries']
+        observed['base_url'] = options['base_url']
+        observed['headers'] = options['default_headers']
+        return async_client(**options, http_client=httpx.AsyncClient(transport=httpx.MockTransport(transport)))
+
+    monkeypatch.setattr(sdk, 'AsyncOpenAI', async_factory)
+    provider = OpenRouterSpecialistLLM(model='test-deadline-model', api_key='test-key',
+                                       timeout=20, app_title='deadline test')
+    try:
+        request = demo().research_requests[0]
+        if slow:
+            with pytest.raises(ProviderError, match='^provider_timeout$'):
+                provider.research_with_timeout(request, 0.05)
+            assert observed['cancelled']
+            assert provider.call_diagnostics[0].error_code == 'provider_timeout'
+        else:
+            assert provider.research_with_timeout(request, 2).insights == []
+            assert provider.call_diagnostics[0].success
+        assert observed['calls'] == 1 and observed['max_retries'] == 0
+        assert observed['base_url'] == 'https://openrouter.ai/api/v1'
+        assert observed['headers']['X-OpenRouter-Title'] == 'deadline test'
+        assert observed['body']['provider'] == {'require_parameters': True}
+    finally:
+        provider.close()

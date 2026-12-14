@@ -66,6 +66,9 @@ def test_real_orchestrator_runs_through_http_and_preserves_core_fallback():
         assert report.result_status == 'predicted' and report.prediction.probability == 0.5
         assert report.mode_used == 'CORE' and report.fallback_reason == 'model_b_unavailable'
         assert report.dependency_impact.impact_status == 'unavailable'
+        assert job['repository_url'] == 'https://github.com/synthetic/demo'
+        assert any(str(source.source_url) == 'https://api.github.com/repos/Synthetic/Demo'
+                   for source in report.sources)
 
 
 def test_every_mock_is_validated_and_known_status_never_contains_a_score():

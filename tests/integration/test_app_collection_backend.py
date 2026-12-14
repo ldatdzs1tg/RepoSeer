@@ -33,6 +33,8 @@ def acquisition(tmp_path):
     def handler(request):
         calls.append(request)
         if request.url.host == 'pypi.org':
+            if options.get('pypi_unavailable'):
+                return httpx.Response(404, text='upstream publisher response')
             info = {'name': 'synthetic-demo', 'description': 'A Python toolkit for offline processing.',
                     'project_urls': {'Home' if options['unmapped'] else 'Source': 'https://github.com/synthetic/demo'}}
             info.update(options.get('pypi_info', {}))
@@ -112,11 +114,29 @@ def test_live_github_requires_package_selection_and_rechecks_the_actual_mapping(
     with pytest.raises(AnalysisInputError, match='github_package_selection_required'):
         backend.resolve(AnalyzeRequest(identifier='https://github.com/synthetic/demo'))
     assert not calls
-    report = ApplicationOrchestrator(backend, clock=lambda: NOW).analyze_repository(
+    session = ApplicationOrchestrator(backend, clock=lambda: NOW).analyze_quick(
         'https://github.com/other/repository', package_name='synthetic-demo')
-    assert report.result_status == 'mapping_unresolved'
-    assert report.reason_code == 'requested_repository_does_not_match_package'
-    assert 'prediction' not in report.model_dump()
+    assert session.report.result_status == 'mapping_unresolved'
+    assert session.report.reason_code == 'requested_repository_does_not_match_package'
+    assert session.package is None and not session.research_evidence
+    assert 'prediction' not in session.report.model_dump()
+
+
+def test_github_source_failure_preserves_explicitly_selected_package_context(acquisition):
+    backend, calls, _, options = acquisition
+    options['metadata_failure'] = True
+    runtime = ApplicationOrchestrator(backend, clock=lambda: NOW)
+    session = runtime.analyze_quick('https://github.com/synthetic/demo', package_name='synthetic-demo')
+
+    assert session.report.reason_code == 'collection_stage_failed'
+    assert session.report.mapping is None and session.bundle is None
+    assert session.package.package_id == 'pypi:synthetic-demo'
+    assert {source.source for source in session.report.sources} == {'pypi_json'}
+    before = len(calls)
+    _, _, _, audit = runtime.prepare_research(session)
+    assert [row.agent_kind for row in audit.routing if row.should_run] == ['functional_trend_demand']
+    assert {source.context_scope for source in audit.sources} == {'package'}
+    assert len(calls) == before
 
 
 def test_missing_mapping_never_infers_a_repository_from_the_package_name(acquisition):
@@ -137,6 +157,22 @@ def test_acquisition_errors_distinguish_source_failure_from_unsupported_scope(ac
     assert report.result_status == expected
     assert 'prediction' not in report.model_dump()
     assert 'sensitive provider response' not in report.model_dump_json()
+
+
+def test_unavailable_pypi_source_has_a_specific_reason_and_no_research(acquisition):
+    backend, calls, _, options = acquisition
+    options['pypi_unavailable'] = True
+    runtime = ApplicationOrchestrator(backend, clock=lambda: NOW)
+    session = runtime.analyze_quick('synthetic-demo')
+
+    assert session.report.result_status == 'failed'
+    assert session.report.reason_code == 'pypi_evidence_unavailable'
+    assert session.package is None and session.report.mapping is None
+    assert [call.url.host for call in calls] == ['pypi.org']
+    assert 'upstream publisher response' not in session.report.model_dump_json()
+    _, _, _, audit = runtime.prepare_research(session)
+    assert all(not route.should_run for route in audit.routing)
+    assert len(calls) == 1
 
 
 def test_live_external_context_does_not_certify_a_complete_source_census(acquisition):

@@ -138,6 +138,8 @@ class CollectionAnalysisBackend:
         entry = next((row for row in manifest['targets']
                       if row['package_id'] == target.package_id), None)
         if entry is None or entry.get('mapping_status') != 'verified_current':
+            if entry and 'pypi_evidence_unavailable' in entry.get('missing_reasons', ()):
+                raise AnalysisInputError('pypi_evidence_unavailable')
             if entry and entry.get('github_metadata_status') == 'excluded':
                 raise AnalysisInputError('unsupported_repository')
             if entry and entry.get('github_metadata_status') == 'failed':
