@@ -1,4 +1,5 @@
 import zipfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -6,7 +7,7 @@ from scripts import d09_team as team
 from scripts import run_d09_drive as drive
 from scripts.audit_d09_readiness import completed_batches
 from scripts.d09_archive_pool import ArchivePool
-from scripts.d09_team_store import SyncPending, publish, unpack
+from scripts.d09_team_store import SyncPending, copy_cache_bundle, publish, ready_bundles, unpack
 
 
 def write(path, value):
@@ -192,7 +193,7 @@ def test_saved_assignment_can_resume_on_another_computer_with_partial_bytes(
     assert local.read_text() == "newer local work"
 
 
-def test_published_archive_proofs_are_reused_by_other_members(tmp_path, prepared_team):
+def test_published_archive_proofs_are_reused_by_other_members(tmp_path, monkeypatch, prepared_team):
     captain, shared, plan = prepared_team
     folder = captain / "archive-cache"
     line = b'{"repo":{"name":"org/shared","id":123}}\n'
@@ -214,6 +215,77 @@ def test_published_archive_proofs_are_reused_by_other_members(tmp_path, prepared
     proofs = list(ArchivePool(other, {"org/shared"}).proofs({"org/shared"}))
     assert len(proofs) == 1
     assert (proofs[0][0] / proofs[0][1]["path"]).read_bytes() == line
+
+    original_directory, original_manifest = next(ready_bundles(shared / "cache"))
+    original_payload = (original_directory / "payload.zip").read_bytes()
+    extra = tmp_path / "extra-team"
+    team.initialize(
+        SimpleNamespace(
+            source_run=captain,
+            inventory_dir=captain / "inventory",
+            shared_dir=extra,
+            members=3,
+            start_batch=4,
+            stop_after_batches=6,
+            reuse_team=shared,
+        )
+    )
+    extra_plan = team.load_plan(extra)
+    copied_directory, copied_manifest = next(ready_bundles(extra / "cache"))
+    assert copied_manifest["metadata"]["plan_id"] == extra_plan["plan_id"]
+    assert copied_manifest["metadata"]["copied_from"]["bundle_id"] == original_manifest["bundle_id"]
+    assert (copied_directory / "payload.zip").read_bytes() == original_payload
+    assert (original_directory / "payload.zip").read_bytes() == original_payload
+    assert team.load_plan(shared) == plan
+    assert team.publish_cache(captain, extra, extra_plan, 0) == 0
+    assert team.reuse_team_cache(shared, extra, extra_plan) == 1
+    assert len(list(ready_bundles(extra / "cache"))) == 1
+    extra_worker = tmp_path / "extra-worker"
+    extra_worker.mkdir()
+    assert team.pull_cache(extra, extra_worker, extra_plan) == 1
+    assert len(list(ArchivePool(extra_worker, {"org/shared"}).proofs({"org/shared"}))) == 1
+    original_read = Path.read_bytes
+
+    def read_without_rescanning_published_imports(path):
+        if path.is_relative_to(other / "archive-cache/team") and "sets" in path.parts:
+            pytest.fail("an already published immutable cache pack should not be rescanned")
+        return original_read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_without_rescanning_published_imports)
+    assert team.publish_cache(other, extra, extra_plan, 2) == 0
+
+
+@pytest.mark.parametrize(
+    "field", ["targets_sha256", "bootstrap_id", "batch_hashes", "batches_total"]
+)
+def test_cache_reuse_rejects_different_frozen_inputs(tmp_path, prepared_team, field):
+    _, shared, plan = prepared_team
+    target = tmp_path / "incompatible-team"
+    with pytest.raises(ValueError, match="identical frozen inputs"):
+        team.reuse_team_cache(shared, target, {**plan, field: "different"})
+    assert not target.exists()
+
+
+def test_cache_copy_cannot_relabel_a_batch_checkpoint(tmp_path, prepared_team):
+    _, shared, plan = prepared_team
+    directory, _ = next(ready_bundles(shared / "batches/batch-00000"))
+    with pytest.raises(ValueError, match="only archive caches"):
+        copy_cache_bundle(directory, tmp_path / "cache", plan["plan_id"])
+    assert not (tmp_path / "cache").exists()
+
+
+def test_cache_copy_rejects_modified_payload(tmp_path):
+    source = tmp_path / "proof.txt"
+    source.write_text("proof")
+    directory, _ = publish(
+        tmp_path / "source-cache", {"proof.txt": source}, {"kind": "cache", "plan_id": "old"}
+    )
+    payload = directory / "payload.zip"
+    body = payload.read_bytes()
+    payload.write_bytes(body[:-1] + bytes([body[-1] ^ 1]))
+    with pytest.raises(SyncPending):
+        copy_cache_bundle(directory, tmp_path / "new-cache", "new")
+    assert not (tmp_path / "new-cache").exists()
 
 
 def test_active_member_number_cannot_be_reused_on_another_machine(tmp_path, prepared_team):
@@ -342,3 +414,76 @@ def test_runtime_bundle_contains_no_private_environment_files():
         name.endswith(".py") or name in {"README.md", "uv.lock", "pyproject.toml"}
         for name in team.runtime_files()
     )
+
+
+def test_extra_range_is_disjoint_and_uses_global_batch_ids(tmp_path, monkeypatch):
+    root = source_run(tmp_path / "captain")
+    checkpoint(root, 0)
+    checkpoint(root, 1)
+    readme = tmp_path / "runtime-readme.md"
+    readme.write_text("client")
+    monkeypatch.setattr(team, "runtime_files", lambda: {"README.md": readme})
+    original, extra = tmp_path / "original-team", tmp_path / "extra-team"
+    common = dict(source_run=root, inventory_dir=root / "inventory", members=2)
+    team.initialize(SimpleNamespace(**common, shared_dir=original, stop_after_batches=3))
+    original_plan = team.load_plan(original)
+    team.initialize(
+        SimpleNamespace(**common, shared_dir=extra, start_batch=4, stop_after_batches=6)
+    )
+    plan = team.load_plan(extra)
+    assert plan["batch_start"] == 3 and plan["batch_limit"] == 6
+    assert plan["seed_completed"] == []
+    assert plan["assignments"] == {"1": [3, 5], "2": [4]}
+    assert not set(sum(original_plan["assignments"].values(), [])) & set(
+        sum(plan["assignments"].values(), [])
+    )
+    assert team.load_plan(original) == original_plan
+    status = team.team_status(extra)
+    assert (status["first_batch"], status["last_batch"], status["batches_in_scope"]) == (4, 6, 3)
+    assert status["remaining_batches"] == 3
+
+    def default_folder(shared):
+        return next(
+            line
+            for line in (shared / "Start-Member.ps1").read_text().splitlines()
+            if line.startswith("if (-not $WorkDir)")
+        )
+
+    folder = default_folder(extra)
+    assert folder != default_folder(original)
+    readme.write_text("updated client")
+    team.update_client(SimpleNamespace(shared_dir=extra))
+    assert default_folder(extra) == folder
+
+    calls = []
+
+    def collect(options, frozen):
+        calls.append(options.batch_indices)
+        for index in options.batch_indices:
+            checkpoint(options.output_dir, index)
+        return {"status": "completed", "mapping_statuses": {"mapping_sources_matched": 2}}
+
+    monkeypatch.setattr(drive, "run", collect)
+    team.member_run(member_options(tmp_path / "extra-worker", extra, 1))
+    assert calls == [[3, 5]]
+    output = tmp_path / "combined-extra"
+    team.assemble(SimpleNamespace(shared_dir=extra, output_dir=output))
+    assert {path.name for path in (output / "batches").iterdir()} == {"batch-00003", "batch-00005"}
+
+
+@pytest.mark.parametrize("start", [0, 7])
+def test_extra_range_rejects_invalid_start_before_publication(tmp_path, prepared_team, start):
+    root, _, _ = prepared_team
+    output = tmp_path / "invalid-range"
+    with pytest.raises(ValueError):
+        team.initialize(
+            SimpleNamespace(
+                source_run=root,
+                inventory_dir=root / "inventory",
+                shared_dir=output,
+                members=3,
+                start_batch=start,
+                stop_after_batches=6,
+            )
+        )
+    assert not output.exists()

@@ -130,6 +130,53 @@ def publish(parent: Path, files: dict[str, Path], metadata: dict) -> tuple[Path,
     return destination, manifest
 
 
+def copy_cache_bundle(directory: Path, parent: Path, plan_id: str) -> tuple[Path, dict]:
+    """Reuse a verified cache ZIP without extracting or recompressing its proofs."""
+    directory, parent = filesystem_path(directory), filesystem_path(parent)
+    original = ready_manifest(directory, verify_payload=True)
+    if original["metadata"].get("kind") != "cache":
+        raise ValueError("only archive caches can be copied between team plans")
+    metadata = {
+        **original["metadata"],
+        "plan_id": plan_id,
+        "member": 0,
+        "copied_from": {
+            "plan_id": original["metadata"]["plan_id"],
+            "bundle_id": original["bundle_id"],
+        },
+    }
+    identity = {"version": original["version"], "metadata": metadata, "files": original["files"]}
+    bundle_id = digest(canonical_json(identity))
+    destination = parent / bundle_id
+    if (destination / "READY.json").exists():
+        existing = ready_manifest(destination, verify_payload=True)
+        if existing["bundle_id"] != bundle_id:
+            raise ValueError("published team cache changed")
+        return destination, existing
+    manifest = {
+        **identity,
+        "bundle_id": bundle_id,
+        "published_at": format_utc_timestamp(datetime.now(UTC)),
+        "payload_sha256": original["payload_sha256"],
+        "payload_size": original["payload_size"],
+    }
+    destination.mkdir(parents=True, exist_ok=True)
+    handle, temporary_name = tempfile.mkstemp(dir=destination, suffix=".uploading")
+    os.close(handle)
+    transfer = Path(temporary_name)
+    try:
+        shutil.copyfile(directory / "payload.zip", transfer)
+        if file_digest(transfer) != manifest["payload_sha256"]:
+            raise OSError("team cache transfer checksum mismatch")
+        replace_atomic(transfer, destination / "payload.zip")
+    finally:
+        transfer.unlink(missing_ok=True)
+    body = canonical_json(manifest)
+    atomic_bytes(destination / "manifest.json", body, immutable=False)
+    atomic_bytes(destination / "READY.json", canonical_json({"manifest_sha256": digest(body)}))
+    return destination, manifest
+
+
 def unpack(directory: Path, output: Path) -> dict:
     directory, output = filesystem_path(directory), filesystem_path(output)
     manifest = ready_manifest(directory, verify_payload=True)

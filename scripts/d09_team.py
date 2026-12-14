@@ -14,6 +14,7 @@ from scripts import run_d09_drive as drive
 from scripts.collect_d09_pilot import run_lock, stored_source_matches
 from scripts.d09_team_store import (
     SyncPending,
+    copy_cache_bundle,
     filesystem_path,
     publish,
     ready_bundles,
@@ -48,6 +49,7 @@ def accepted_plan_ids(plan: dict) -> set[str]:
     fields = (
         "version",
         "members",
+        "batch_start",
         "batch_limit",
         "batches_total",
         "targets_sha256",
@@ -81,7 +83,13 @@ def load_plan(shared: Path, *, require_ready=True) -> dict:
         raise ValueError("team plan checksum differs")
     accepted_plan_ids(plan)
     assigned = [index for values in plan["assignments"].values() for index in values]
-    expected = set(range(plan["batch_limit"])) - set(plan["seed_completed"])
+    first = plan.get("batch_start", 0)
+    if not 0 <= first < plan["batch_limit"] <= plan["batches_total"]:
+        raise ValueError("invalid team batch range")
+    scope = set(range(first, plan["batch_limit"]))
+    if not set(plan["seed_completed"]) <= scope:
+        raise ValueError("completed seed batches are outside the team range")
+    expected = scope - set(plan["seed_completed"])
     if len(assigned) != len(set(assigned)) or set(assigned) != expected:
         raise ValueError("team assignments overlap or omit a batch")
     if set(plan["assignments"]) != {str(i) for i in range(1, plan["members"] + 1)}:
@@ -109,13 +117,13 @@ def frozen_inputs(root: Path) -> tuple[dict, list]:
 
 
 def assignment_plan(
-    total: int, completed: list[int], members: int, limit: int
+    total: int, completed: list[int], members: int, limit: int, start: int = 0
 ) -> dict[str, list[int]]:
-    if not 1 <= members <= 100 or not 1 <= limit <= total:
+    if not 1 <= members <= 100 or not 0 <= start < limit <= total:
         raise ValueError(
             "expected 1–100 members and a positive batch limit within the frozen cohort"
         )
-    remaining = [index for index in range(limit) if index not in completed]
+    remaining = [index for index in range(start, limit) if index not in completed]
     return {str(member + 1): remaining[member::members] for member in range(members)}
 
 
@@ -129,14 +137,23 @@ def runtime_files() -> dict[str, Path]:
 
 def cache_inputs(root: Path, shared: Path, plan: dict, member: int) -> tuple[dict, dict]:
     root = filesystem_path(root)
-    seen = set()
+    seen, published_packs = set(), set()
     for _, manifest in ready_bundles(shared / "cache"):
         if same_plan(manifest["metadata"], plan):
             seen.update(manifest["metadata"].get("proof_fingerprints", []))
+            published_packs.add(manifest["bundle_id"])
+            copied_from = manifest["metadata"].get("copied_from", {})
+            if copied_from.get("bundle_id"):
+                published_packs.add(copied_from["bundle_id"])
     files, fingerprints = {}, []
     # Batch-local excerpts remain in their batch checkpoints. The global packs
     # retain the broader scans needed by peers without duplicating those subsets.
-    directories = [root / "archive-cache", *sorted((root / "archive-cache").glob("team/*/sets/*"))]
+    directories = [root / "archive-cache"]
+    for imported in sorted((root / "archive-cache").glob("team/*")):
+        # Imported packs are immutable; a published copy already contains every proof.
+        if imported.name in published_packs and (imported / "IMPORTED.json").is_file():
+            continue
+        directories.extend(sorted((imported / "sets").glob("*")))
     for directory in directories:
         for path in sorted((directory / "archives").glob("*.json")):
             try:
@@ -169,6 +186,20 @@ def publish_cache(root: Path, shared: Path, plan: dict, member: int) -> int:
     if files:
         publish(shared / "cache", files, metadata)
     return len(metadata["proof_fingerprints"])
+
+
+def reuse_team_cache(source: Path, shared: Path, plan: dict) -> int:
+    original = load_plan(source)
+    fields = ("targets_sha256", "bootstrap_id", "batches_total", "batch_hashes")
+    if any(original[key] != plan[key] for key in fields):
+        raise ValueError("reusable team cache must have identical frozen inputs and batch order")
+    copied = 0
+    for directory, manifest in ready_bundles(source / "cache"):
+        metadata = manifest["metadata"]
+        if metadata.get("kind") == "cache" and same_plan(metadata, original):
+            copy_cache_bundle(directory, shared / "cache", plan["plan_id"])
+            copied += 1
+    return copied
 
 
 def batch_snapshot(root: Path, index: int, plan: dict, member: int, include_partials=False):
@@ -251,7 +282,7 @@ def best_batches(shared: Path, plan: dict) -> dict[int, tuple[Path, dict]]:
             if not same_plan(metadata, plan):
                 continue
             if index not in (
-                range(plan["batch_limit"])
+                range(plan.get("batch_start", 0), plan["batch_limit"])
                 if member == 0
                 else plan["assignments"].get(str(member), [])
             ):
@@ -329,10 +360,10 @@ def pull_cache(shared: Path, root: Path, plan: dict) -> int:
 
 
 def restore_batches(
-    shared: Path, root: Path, plan: dict, indices: list[int], *, complete_only=False
+    shared: Path, root: Path, plan: dict, indices: list[int], *, complete_only=False, selected=None
 ):
     restored = 0
-    best = best_batches(shared, plan)
+    best = best_batches(shared, plan) if selected is None else selected
     for index in indices:
         if index not in best:
             continue
@@ -359,6 +390,16 @@ def restore_batches(
 
 
 def write_instructions(shared: Path, plan: dict, *, replace=False):
+    work_key = drive.digest(
+        drive.canonical_json(
+            {
+                "targets": plan["targets_sha256"],
+                "first": plan.get("batch_start", 0),
+                "last": plan["batch_limit"],
+                "assignments": plan["assignments"],
+            }
+        )
+    )[:12]
     script = r"""param(
     [Parameter(Mandatory=$true)][int]$Member,
     [string]$WorkDir,
@@ -368,7 +409,14 @@ $ErrorActionPreference = 'Stop'
 $shared = $PSScriptRoot
 $plan = Get-Content -LiteralPath (Join-Path $shared 'team-plan.json') -Raw | ConvertFrom-Json
 if ($Member -lt 1 -or $Member -gt $plan.members) { throw 'Choose one assigned team member number.' }
-if (-not $WorkDir) { $WorkDir = Join-Path $env:USERPROFILE ('RepoSeer-D09\member-{0:D2}' -f $Member) }
+$workBase = $env:REPOSEER_D09_HOME
+if (-not $workBase) { $workBase = Join-Path $env:USERPROFILE 'RepoSeer-D09' }
+if (-not $WorkDir) { $WorkDir = Join-Path $workBase ('__WORK_KEY__\member-{0:D2}' -f $Member) }
+$env:TEMP = Join-Path $WorkDir '.temp'
+$env:TMP = $env:TEMP
+if (-not $env:UV_CACHE_DIR) { $env:UV_CACHE_DIR = Join-Path $WorkDir '.uv-cache' }
+New-Item -ItemType Directory -Path $env:TEMP -Force | Out-Null
+New-Item -ItemType Directory -Path $env:UV_CACHE_DIR -Force | Out-Null
 $client = Join-Path $WorkDir ('client-' + $plan.runtime_id.Substring(0,12))
 $archive = Join-Path $shared ('client\{0}\payload.zip' -f $plan.runtime_id)
 $manifest = Get-Content -LiteralPath (Join-Path (Split-Path $archive) 'manifest.json') -Raw | ConvertFrom-Json
@@ -384,7 +432,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Member run stopped; read its message and rerun to resume.' }
 } finally { Pop-Location }
 """
-    atomic_bytes(shared / "Start-Member.ps1", script.encode(), immutable=not replace)
+    atomic_bytes(
+        shared / "Start-Member.ps1",
+        script.replace("__WORK_KEY__", work_key).encode(),
+        immutable=not replace,
+    )
     rows = ["member,batches_1_based"] + [
         f'{member},"{" ".join(str(index + 1) for index in indices)}"'
         for member, indices in plan["assignments"].items()
@@ -394,14 +446,20 @@ try {
     )
     text = (
         "# D09 team collection\n\n"
-        f"Frozen scope: first {plan['batch_limit']} of {plan['batches_total']} batches. "
+        f"Frozen scope: batches {plan.get('batch_start', 0) + 1}–{plan['batch_limit']} "
+        f"of {plan['batches_total']}. "
         f"{len(plan['seed_completed'])} completed batches are preserved.\n\n"
         "Give each person a different member number from assignments.csv. Install Python 3.12+ "
         "and uv. Wait for Drive to finish syncing this folder, then run in PowerShell:\n\n"
         "```powershell\n& '<your shared folder>\\Start-Member.ps1' -Member 2\n```\n\n"
         "The supplied client uses its own local environment and local working folder. "
-        "Member 1 should stop the original collector once, then use the existing run as "
-        "--work-dir to preserve its partial downloads. Do not run two computers under the "
+        + (
+            "Use a separate local working folder for this additional batch range. "
+            if plan.get("batch_start", 0)
+            else "Member 1 should stop the original collector once, then use the existing run as "
+            "--work-dir to preserve its partial downloads. "
+        )
+        + "Do not run two computers under the "
         "same member number at the same time. Checkpoints publish every 120 seconds and "
         "after each pass. Drive sync may take additional time. Complete archive proofs are "
         "shared; unfinished .part files stay local unless sync --include-partials is used.\n\n"
@@ -415,12 +473,15 @@ try {
 def initialize(args):
     shared, root = args.shared_dir, args.source_run
     frozen, batches = frozen_inputs(root)
-    if not 1 <= args.members <= 100 or args.stop_after_batches < 1:
+    start = getattr(args, "start_batch", 1) - 1
+    if not 1 <= args.members <= 100 or args.stop_after_batches < 1 or start < 0:
         raise ValueError("expected 1–100 members and a positive batch limit")
     limit = min(args.stop_after_batches or len(batches), len(batches))
+    if start >= limit:
+        raise ValueError("start-batch must be within the selected frozen batch range")
     completed = [
         index
-        for index in range(limit)
+        for index in range(start, limit)
         if drive.verification_checkpoint(root / "batches" / f"batch-{index:05d}", False) is not None
     ]
     shared.mkdir(parents=True, exist_ok=True)
@@ -430,6 +491,7 @@ def initialize(args):
             plan["targets_sha256"] != frozen["targets_sha256"]
             or plan["members"] != args.members
             or plan["batch_limit"] != limit
+            or plan.get("batch_start", 0) != start
         ):
             raise ValueError(
                 "existing team plan has different settings; choose a new shared folder"
@@ -457,6 +519,7 @@ def initialize(args):
         payload = {
             "version": 1,
             "members": args.members,
+            "batch_start": start,
             "batch_limit": limit,
             "batches_total": len(batches),
             "targets_sha256": frozen["targets_sha256"],
@@ -466,7 +529,7 @@ def initialize(args):
                 drive.digest(drive.jsonl(p for group in batch for p in group)) for batch in batches
             ],
             "seed_completed": completed,
-            "assignments": assignment_plan(len(batches), completed, args.members, limit),
+            "assignments": assignment_plan(len(batches), completed, args.members, limit, start),
         }
         plan = {
             **payload,
@@ -478,14 +541,18 @@ def initialize(args):
         f"Preserving {len(plan['seed_completed'])} completed batches; publishing verified evidence.",
         flush=True,
     )
+    if getattr(args, "reuse_team", None) is not None:
+        count = reuse_team_cache(args.reuse_team, shared, plan)
+        print(f"Reused {count} verified cache bundles from the existing team.", flush=True)
     publish_cache(root, shared, plan, 0)
     available = [
         index
-        for index in range(limit)
+        for index in range(start, limit)
         if drive.collection_checkpoint(root / "batches" / f"batch-{index:05d}") is not None
     ]
     publish_batches(root, shared, plan, 0, available)
-    write_instructions(shared, plan)
+    if not (shared / "READY.json").exists():
+        write_instructions(shared, plan)
     atomic_bytes(shared / "READY.json", drive.canonical_json({"plan_id": plan["plan_id"]}))
     return team_status(shared)
 
@@ -523,8 +590,11 @@ def team_status(shared: Path) -> dict:
         "shared_dir": str(shared),
         "plan_id": plan["plan_id"],
         "batch_limit": plan["batch_limit"],
+        "first_batch": plan.get("batch_start", 0) + 1,
+        "last_batch": plan["batch_limit"],
+        "batches_in_scope": plan["batch_limit"] - plan.get("batch_start", 0),
         "completed_batches": len(complete),
-        "remaining_batches": plan["batch_limit"] - len(complete),
+        "remaining_batches": plan["batch_limit"] - plan.get("batch_start", 0) - len(complete),
         "shared_archive_proofs": len(cache_proofs),
         "verified_mapping_rows": sum(m["metadata"]["verified_rows"] for _, m in batches.values()),
         "members": members,
@@ -769,7 +839,11 @@ def assemble(args):
     install_bootstrap(args.shared_dir, args.output_dir, plan)
     pull_cache(args.shared_dir, args.output_dir, plan)
     restored = restore_batches(
-        args.shared_dir, args.output_dir, plan, list(range(plan["batch_limit"])), complete_only=True
+        args.shared_dir,
+        args.output_dir,
+        plan,
+        list(range(plan.get("batch_start", 0), plan["batch_limit"])),
+        complete_only=True,
     )
     return {
         "output_dir": str(args.output_dir),
@@ -815,7 +889,11 @@ def main():
     init = commands.add_parser("init", help="Freeze assignments and publish the existing run")
     init.add_argument("--source-run", type=Path, required=True)
     init.add_argument("--inventory-dir", type=Path, default=drive.DEFAULT_INVENTORY)
+    init.add_argument("--reuse-team", type=Path, help="Reuse archive cache ZIPs from this team")
     init.add_argument("--members", type=int, default=10)
+    init.add_argument(
+        "--start-batch", type=int, default=1, help="First global batch number, 1-based"
+    )
     init.add_argument("--stop-after-batches", type=int, default=100)
     for command in (
         init,
