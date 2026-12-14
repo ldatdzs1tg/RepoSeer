@@ -4,6 +4,13 @@ The 20-per-class requirement is a minimum training gate. It does not limit the
 collector, the sample assembler, or the number of eligible rows used by the
 trainer. The `model-a-minimum-v1` directory name does not impose a size limit.
 
+The current split protocol also requires at least 20 independent **connected
+identity groups** per split. All available checked package/repository edges
+must be grouped before the chronological and outcome guards are applied.
+A repository migration, shared repository or chain of links cannot place the
+same connected identity into training and evaluation. See
+[identity split protocol](identity-split-protocol.md).
+
 Collection and discovery can run in batches until they exhaust the frozen
 cohort. Outcome review remains a separate step. A matched repository mapping or
 a notice lead does not assign a label.
@@ -18,6 +25,7 @@ $base = "$repo\data\d09"
 $root = "$base\model-a-minimum-v1"
 $growth = "$base\model-a-growth-v1"
 $current = "$root\sample-v9"
+$identityReview = (Get-Content 'E:\RepoSeer-D09\all-members-review\CURRENT.json' -Raw | ConvertFrom-Json).output_dir
 ```
 
 `$current` is the starting dataset for the next merge. After restarting the
@@ -109,7 +117,7 @@ At the nominal 250 packages per batch, 100 batches cover roughly 25,000 package
 candidates. Training readiness depends on their independently reviewed outcomes,
 complete features, and the rows left after time and repository split checks.
 The project's minimum gate requires 20 rows of each label and at least 20
-repository groups in every split. Counts beyond that floor remain useful; judge
+independent connected identity groups in every split. Counts beyond that floor remain useful; judge
 the benefit of more reviewed training data using validation learning curves,
 while retaining a separate test set. A batch limit is a work budget rather than
 a statistical sample-size guarantee.
@@ -205,6 +213,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Preparation failed. Fix its findings before me
   --prepared-dir $current `
   --prepared-dir $prep `
   --registry "$base\drive-full-v1\historical-registry.json" `
+  --identity-review-dir $identityReview `
   --output-dir $next
 if ($LASTEXITCODE -ne 0) { throw 'Assembly failed. The previous sample is still current.' }
 
@@ -219,10 +228,12 @@ file unchanged. If preparation needs a retry, rerun its command with the same
 retrievals per preparation invocation. Review the diagnostics before retrying.
 
 Merge the previous assembled sample plus the new prepared batch only. The
-previous sample already includes its earlier inputs. The assembler currently
-requires one cutoff per package and repository across the entire dataset, so
-new approvals must add independent repository groups. It rejects duplicate
-packages or repositories instead of silently counting them again.
+previous sample already includes its earlier inputs. The curated sample still requires one cutoff per package and repository.
+The assembler also preserves the complete frozen identity graph from its
+inputs and checked supplemental review, including mappings of cases that
+never enter the strict sample. The chronological audit uses those connections
+rather than treating migrated repositories as independent. Do not count
+draft proposals as approved labels.
 
 `training-readiness.json` reports counts and any remaining minimum deficits.
 Continue adding independent reviewed rows after the deficits reach zero. The
@@ -236,12 +247,16 @@ When ready to fit another model, train from the latest assembled sample:
 $runId = Get-Date -Format 'yyyyMMdd-HHmmssfff'
 & $py -m scripts.train_model_a `
   --data-dir $current `
+  --identity-review-dir $identityReview `
   --output-dir "$growth\runs\$runId" `
   --require-minimum-sample
 ```
 
-The gate still applies to the rows left after the chronological and repository
-checks. Fitting uses all eligible training rows beyond that floor. Current
+The gate still applies to rows left after the chronological and connected
+identity checks. An older sample without a frozen identity graph must be
+reassembled or supplied with a checked full review via `--identity-review-dir`.
+The review's mapping receipts must be readable and match their audit hashes;
+draft-label summaries alone are not a replacement for source verification. Fitting uses all eligible training rows beyond that floor. Current
 datasets are case-selected retrospective samples. For real-world performance
 claims, define a representative cohort and a separate frozen holdout; keep
 model selection on training and validation data.

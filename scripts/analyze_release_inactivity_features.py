@@ -10,12 +10,19 @@ import polars as pl
 from scipy.stats import rankdata
 from scripts import propose_d09_labels as base
 from scripts import run_d09_drive as drive
+from scripts.prepare_release_inactivity import LEGACY_PROTOCOL_VERSION, PROTOCOL_VERSION
 from scripts.train_release_inactivity import calibration_role, repository_weights
 from sklearn.linear_model import LogisticRegression
 from tools.coordination._common import atomic_bytes
 
 from reposeer.contracts.identity import format_utc_timestamp
 from reposeer.features.release_inactivity import FEATURE_NAMES
+from reposeer.modeling.identity_groups import (
+    IDENTITY_GROUP_COLUMN,
+    IDENTITY_GROUPS_FILE,
+    IdentityGroups,
+    assert_identity_disjoint,
+)
 from reposeer.modeling.release_inactivity import ReleaseInactivityModel, raw_matrix, sigmoid
 
 DEPENDENTS = {
@@ -112,12 +119,26 @@ def run(args):
     seed = protocol["seed"]
     train_rows = pl.read_parquet(data / "train.parquet").to_dicts()
     validation_rows = pl.read_parquet(data / "validation.parquet").to_dicts()
-    if len({r["repo_group_id"] for r in validation_rows}) != len(validation_rows):
-        raise ValueError("validation bootstrap requires one case per repository")
+    if protocol["version"] == PROTOCOL_VERSION:
+        if drive.file_digest(data / IDENTITY_GROUPS_FILE) != dataset_summary["artifact_sha256"][IDENTITY_GROUPS_FILE]:
+            raise ValueError("prepared identity graph changed")
+        graph = IdentityGroups.from_manifest(base.json_file(data / IDENTITY_GROUPS_FILE))
+        if protocol["identity_grouping"] != graph.summary():
+            raise ValueError("split protocol differs from the identity graph")
+        assert_identity_disjoint({"train": train_rows, "validation": validation_rows}, graph)
+        group_key, group_unit = IDENTITY_GROUP_COLUMN, "identity group"
+    elif protocol["version"] == LEGACY_PROTOCOL_VERSION:
+        # Reproduce the original, explicitly legacy experiment without loading
+        # or re-evaluating its already exposed final test set.
+        group_key, group_unit = "repo_group_id", "repository"
+    else:
+        raise ValueError("unsupported release-inactivity split protocol")
+    if len({r[group_key] for r in validation_rows}) != len(validation_rows):
+        raise ValueError(f"validation bootstrap requires one case per {group_unit}")
     train_raw, validation_raw = raw_matrix(train_rows), raw_matrix(validation_rows)
     train_y = np.array([r["label"] for r in train_rows])
     validation_y = np.array([r["label"] for r in validation_rows])
-    tune = np.array([calibration_role(r["repo_group_id"], seed) == 0 for r in validation_rows])
+    tune = np.array([calibration_role(r[group_key], seed) == 0 for r in validation_rows])
     x, y = validation_raw[tune], validation_y[tune]
     model = ReleaseInactivityModel.load(models / "selected-model.json")
     if model.artifact["model_name"] != "logistic_regression":
@@ -128,7 +149,7 @@ def run(args):
     p = model.artifact["preprocessing"]
     train_design = (model.transformed(train_raw) - np.asarray(p["mean"])) / np.asarray(p["scale"])
     validation_design = (model.transformed(validation_raw) - np.asarray(p["mean"])) / np.asarray(p["scale"])
-    weights = repository_weights(train_rows)
+    weights = repository_weights(train_rows, group_key=group_key)
     full_refit, _ = fit_ablation(train_design, train_y, weights, validation_design, validation_y, tune, p, set())
     original = model.predict_matrix(x)
     refit_error = float(np.max(np.abs(full_refit - original)))
@@ -179,6 +200,7 @@ def run(args):
     result = {"purpose": "exploratory_post_training_feature_analysis", "target": model.artifact["target"],
         "selected_model": model.artifact["model_name"], "generated_at": format_utc_timestamp(datetime.now(UTC)),
         "train_rows": len(train_rows), "training_repo_groups": len({r["repo_group_id"] for r in train_rows}),
+        "training_groups": len({r[group_key] for r in train_rows}), "group_unit": group_unit,
         "evaluation_validation_repositories": int(tune.sum()), "calibration_validation_repositories": int((~tune).sum()),
         "baseline_validation_log_loss": float(baseline_cases.mean()), "permutation_repeats": args.permutations,
         "conditional_bootstrap_repeats": args.bootstrap, "full_refit_max_prediction_error": refit_error,
@@ -186,7 +208,7 @@ def run(args):
         "features": rows, "families": families, "missingness_indicators_ablation": missingness,
         "strong_training_correlations": sorted(correlations, key=lambda r: -abs(r["spearman"])),
         "growth_identity": {"verified_rows": int(observed.sum()), "max_absolute_error": float(np.max(np.abs(residual)))},
-        "interval_interpretation": f"Conditional repository bootstrap on {int(tune.sum())} validation tuning cases; excludes model-training uncertainty and is exploratory because these cases also selected the original model.",
+        "interval_interpretation": f"Conditional {group_unit} bootstrap on {int(tune.sum())} validation tuning cases; excludes model-training uncertainty and is exploratory because these cases also selected the original model.",
         "importance_values_are_percentages": False}
     for path, sha in protected.items():
         if drive.file_digest(Path(path)) != sha:
@@ -194,6 +216,8 @@ def run(args):
     output.mkdir(parents=True)
     atomic_bytes(output / "analysis.json", drive.canonical_json(result))
     manifest = {str(data / name): drive.file_digest(data / name) for name in ("train.parquet", "validation.parquet", "protocol.json", "summary.json")}
+    if group_key == IDENTITY_GROUP_COLUMN:
+        manifest[str(data / IDENTITY_GROUPS_FILE)] = drive.file_digest(data / IDENTITY_GROUPS_FILE)
     manifest.update(protected)
     manifest[str(Path(__file__).resolve())] = drive.file_digest(Path(__file__))
     atomic_bytes(output / "input-manifest.json", drive.canonical_json(manifest))
@@ -204,7 +228,8 @@ def run(args):
 
 
 def write_report(result, output):
-    lines = ["# Feature importance after training", "", f"The frozen logistic model predicts no new PyPI version in the next 12 months. This analysis uses {result['evaluation_validation_repositories']} validation tuning repositories; the original final test and model selection are unchanged.", "",
+    group_unit = result.get("group_unit", "repository")
+    lines = ["# Feature importance after training", "", f"The frozen logistic model predicts no new PyPI version in the next 12 months. This analysis uses {result['evaluation_validation_repositories']} validation tuning {group_unit} cases; the original final test and model selection are unchanged.", "",
         "Positive loss increase means performance worsened when information was disturbed or removed. These numbers are not percentages and cannot be summed as independent shares.", "",
         "| Feature | Fitted coefficient | Frozen LR shuffle loss increase | Drop and refit | Remove dependents and refit | XGBoost shuffle |", "| --- | ---: | ---: | ---: | ---: | ---: |"]
     for row in sorted(result["features"], key=lambda r: -r["permutation"]["logistic_regression"]["mean_log_loss_increase"]):
@@ -213,9 +238,9 @@ def write_report(result, output):
     lines += ["", "## Methods and limits", "",
         "Coefficients describe the fitted standardized transformed inputs, including probability calibration. Signs are conditional associations and do not establish causal effects.",
         "Frozen-model shuffling measures current reliance. Drop-and-refit measures incremental information after the model can redistribute weights to substitutes; missingness indicators for a removed input are removed too. Dependency-aware removal additionally removes ratios derived from the removed input.",
-        f"Every ablation fits only on the original training rows with the original repository weights, then calibrates on the original {result['calibration_validation_repositories']} separate validation calibration groups. It does not fit on the {result['evaluation_validation_repositories']} validation evaluation cases.",
+        f"Every ablation fits only on the original training rows with the original {group_unit} weights, then calibrates on the original {result['calibration_validation_repositories']} separate validation calibration groups. It does not fit on the {result['evaluation_validation_repositories']} validation evaluation cases.",
         "Growth is algebraically redundant with the two annual log counts. Correlated features and deterministic derivatives can produce unrealistic combinations when shuffled individually. Consult family results and dependency-aware ablations before recommending removal.",
-        "Bootstrap intervals in analysis.json resample validation repositories and condition on fitted models. They exclude training-set uncertainty and are exploratory because validation tuning cases originally selected the model. Shuffle spread is a separate quantity, not a population confidence interval.",
+        f"Bootstrap intervals in analysis.json resample validation {group_unit} cases and condition on fitted models. They exclude training-set uncertainty and are exploratory because validation tuning cases originally selected the model. Shuffle spread is a separate quantity, not a population confidence interval.",
         "A negative removal effect means this refit improved this validation sample; it is not proof that deleting the feature will improve future test performance. No production feature was removed and no original model was retrained or replaced.", "",
         "Method references: [permutation importance](https://scikit-learn.org/stable/modules/permutation_importance.html), [correlated-feature limitations](https://scikit-learn.org/stable/auto_examples/inspection/plot_permutation_importance_multicollinear.html).", ""]
     atomic_bytes(output / "REPORT.md", "\n".join(lines).encode())

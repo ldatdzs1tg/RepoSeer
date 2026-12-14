@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import polars as pl
-from scripts.audit_model_a_splits import SPLITS, audit_splits
+from scripts.audit_model_a_splits import SPLITS, attach_verified_mapping, audit_splits
 from scripts.build_d09_reviewed import load_universe, write_reviewed_run
 from scripts.collect_d09_batch import parse_rows
 from scripts.collect_d09_pilot import stored_source_matches
@@ -384,7 +384,7 @@ def run(args) -> dict:
             row.update(
                 batch=directory.name, mapping_status=mapping.get("status", "no_single_id_candidate")
             )
-            eligibility.append(row)
+            eligibility.append(attach_verified_mapping(row, mapping))
             if mapping.get("status") == "mapping_sources_matched":
                 sample[split_at(row["cutoff_at"])].append(
                     {
