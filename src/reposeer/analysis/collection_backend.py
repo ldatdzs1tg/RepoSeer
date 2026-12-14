@@ -4,6 +4,7 @@ import hashlib
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime
+from itertools import chain
 from pathlib import Path
 
 from reposeer.analysis.application_inputs import (
@@ -11,11 +12,18 @@ from reposeer.analysis.application_inputs import (
     AnalysisInputError,
     AnalyzeRequest,
     PackageContext,
+    ResearchEvidence,
     ResolvedTarget,
     parse_identifier,
 )
 from reposeer.analysis.core import CoreFeaturePackage
 from reposeer.analysis.external import ExternalContextRequest, ExternalDocument
+from reposeer.analysis.research_evidence import (
+    github_evidence,
+    meaningful_text,
+    pypi_evidence,
+    select_evidence,
+)
 from reposeer.collection.persistence import write_json_atomic
 from reposeer.collectors.external.crawler.scope import RepositoryScopeEvidence
 from reposeer.collectors.package.release_census import current_release_census
@@ -55,7 +63,12 @@ def package_context(raw: RawRecord, subject: str) -> PackageContext | None:
             return None
     except ValueError:
         return None
+    field = 'info.description'
     description = info.get('description')
+    if not isinstance(description, str) or not meaningful_text(description[:2000]):
+        summary = info.get('summary')
+        if isinstance(summary, str) and meaningful_text(summary[:2000]):
+            description, field = summary, 'info.summary'
     if not isinstance(description, str) or not description.strip():
         description = None
     version = info.get('version')
@@ -76,6 +89,7 @@ def package_context(raw: RawRecord, subject: str) -> PackageContext | None:
         package_id=subject, source=observation_source(raw),
         description=description[:2000] if description else None,
         description_truncated=bool(description and len(description) > 2000),
+        description_field=field,
         version=version[:128] if isinstance(version, str) else None,
         release_count=len(releases) if isinstance(releases, dict) else None,
         latest_upload_at=max(uploads, default=None),
@@ -107,6 +121,14 @@ class CollectionAnalysisBackend:
 
     def collect(self, target: ResolvedTarget, request: AnalyzeRequest,
                 analysis_run_id: str) -> AnalysisBundle:
+        return self._collect(target, request, analysis_run_id, prepare_evidence=False)[0]
+
+    def collect_for_session(self, target: ResolvedTarget, request: AnalyzeRequest,
+                            analysis_run_id: str) -> tuple[AnalysisBundle, tuple[ResearchEvidence, ...]]:
+        return self._collect(target, request, analysis_run_id, prepare_evidence=True)
+
+    def _collect(self, target: ResolvedTarget, request: AnalyzeRequest, analysis_run_id: str, *,
+                 prepare_evidence: bool) -> tuple[AnalysisBundle, tuple[ResearchEvidence, ...]]:
         paths = StoragePaths(self.data_dir / 'analysis_runs' / analysis_run_id)
         wants_external = request.include_external_insights
         result = self.collection_factory(paths, clock=self.clock).run(
@@ -118,6 +140,8 @@ class CollectionAnalysisBackend:
         entry = next((row for row in manifest['targets']
                       if row['package_id'] == target.package_id), None)
         if entry is None or entry.get('mapping_status') != 'verified_current':
+            if entry and 'pypi_evidence_unavailable' in entry.get('missing_reasons', ()):
+                raise AnalysisInputError('pypi_evidence_unavailable')
             if entry and entry.get('github_metadata_status') == 'excluded':
                 raise AnalysisInputError('unsupported_repository')
             if entry and entry.get('github_metadata_status') == 'failed':
@@ -203,4 +227,14 @@ class CollectionAnalysisBackend:
             )
         bundle = AnalysisBundle(core=core, mapping_evidence=[pypi, github], external=external)
         write_json_atomic(paths.metadata_dir / 'analysis_bundle.json', bundle.model_dump(mode='json'))
-        return bundle
+        evidence = ()
+        if prepare_evidence:
+            package = package_context(pypi, target.package_id)
+            package_text = pypi.payload['info'][package.description_field.split('.')[-1]] if package and package.description else None
+            evidence = select_evidence(chain(
+                pypi_evidence(package, package_text) if package else (),
+                (item for raw in raws.values() if raw.source == 'github_rest'
+                 for item in github_evidence(raw, sources[raw.raw_record_id], target.package_id,
+                                             mapping.repo_id, resolved['repository_url'])),
+            ))
+        return bundle, evidence

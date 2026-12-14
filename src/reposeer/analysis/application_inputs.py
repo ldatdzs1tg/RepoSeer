@@ -20,10 +20,12 @@ from reposeer.contracts.models import (
     NonEmpty,
     PackageId,
     RawRecord,
+    RepoId,
     UtcTimestamp,
     UuidText,
     unique,
 )
+from reposeer.contracts.specialist_agents import ResearchCandidate
 from reposeer.services.repository_service import parse_repository_target
 
 
@@ -122,11 +124,30 @@ class AnalysisBundle(ContractModel):
         return scope['repository_url']
 
 
+class ResearchEvidence(ResearchCandidate):
+    """One bounded excerpt tied to its observed text field."""
+
+    text_excerpt: str = Field(min_length=1, max_length=2000)
+    source: SourceProvenance
+    package_id: PackageId
+    repo_id: RepoId | None = None
+    context_scope: Literal['package', 'repository', 'external']
+    text_field: NonEmpty
+    text_start_offset: int = Field(ge=0)
+    text_truncated: bool
+    native_record_type: NonEmpty
+    display_url: str | None = None
+
+    def candidate(self) -> ResearchCandidate:
+        return ResearchCandidate.model_validate(self.model_dump(include=set(ResearchCandidate.model_fields)))
+
+
 class PackageContext(ContractModel):
     package_id: PackageId
     source: SourceProvenance
     description: str | None = Field(default=None, max_length=2000)
     description_truncated: bool = False
+    description_field: Literal['info.description', 'info.summary'] = 'info.description'
     version: str | None = Field(default=None, max_length=128)
     release_count: int | None = Field(default=None, ge=0)
     latest_upload_at: UtcTimestamp | None = None
@@ -139,6 +160,7 @@ class AnalysisSession:
     bundle: AnalysisBundle | None = None
     package: PackageContext | None = None
     collection_duration_ms: int = 0
+    research_evidence: tuple[ResearchEvidence, ...] = ()
 
     @property
     def analysis_run_id(self) -> str:

@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from reposeer.analysis.application import ApplicationOrchestrator
 from reposeer.analysis.application_inputs import AnalysisInputError, AnalysisSession, AnalyzeRequest
 from reposeer.contracts.analysis import validate_final_report
+from reposeer.contracts.identity import canonical_github_url
 
 SCENARIOS = {
     'core': ('CORE prediction', 'final_report_core.json'),
@@ -37,8 +38,10 @@ class Submission(BaseModel):
 class AnalysisJobs:
     """Independent single-worker queues with bounded session retention."""
 
-    def __init__(self, orchestrator: ApplicationOrchestrator, mock_dir: Path | None = None):
+    def __init__(self, orchestrator: ApplicationOrchestrator, mock_dir: Path | None = None, *,
+                 prepared_demo_available: bool = False):
         self.orchestrator = orchestrator
+        self.prepared_demo_available = prepared_demo_available
         self.mocks = {}
         if mock_dir is not None:
             for key, (_, filename) in SCENARIOS.items():
@@ -159,7 +162,28 @@ class AnalysisJobs:
                     url = next((row.source_url for row in session.report.sources
                                 if row.source == 'github_rest' and row.source_id in session.report.mapping.source_ids), None)
                     if url:
-                        payload['repository_url'] = str(url)
+                        repository_url = str(url)
+                        api_root = 'https://api.github.com/repos/'
+                        if repository_url.startswith(api_root):
+                            try:
+                                repository_url = canonical_github_url(repository_url.removeprefix(api_root))
+                            except ValueError:
+                                pass  # Keep a reviewed legacy source URL as supplied.
+                        payload['repository_url'] = repository_url
+                # Preview is optional and uses only the validated Quick Analysis session.
+                try:
+                    _, gaps, _, audit = self.orchestrator.prepare_research(session)
+                    payload['research_preview'] = {
+                        'routing': [decision.model_dump(mode='json', include={
+                            'agent_kind', 'should_run', 'reason_code', 'selected_source_count',
+                        }) for decision in audit.routing],
+                        'data_gaps': [gap.model_dump(mode='json', exclude={'source_refs'}) for gap in gaps],
+                        'eligible_specialist_count': sum(decision.should_run for decision in audit.routing),
+                        'provider_configured': (self.orchestrator.agent_coordinator is not None
+                                                or self.orchestrator.agent_factory is not None),
+                    }
+                except Exception:
+                    pass
             with self.lock:
                 if session is not None:
                     self.sessions[job_id] = session
@@ -239,7 +263,8 @@ def make_server(jobs: AnalysisJobs, port: int = 8765,
 
         def do_GET(self):
             if self.path == '/api/health':
-                self.respond(200, {'status': 'ok', 'api_version': '1'})
+                self.respond(200, {'status': 'ok', 'api_version': '1',
+                                   'prepared_demo_available': jobs.prepared_demo_available})
             elif self.path == '/api/scenarios':
                 self.respond(200, {'scenarios': [{'id': key, 'label': SCENARIOS[key][0]} for key in jobs.mocks]})
             elif self.path.startswith('/api/analyses/'):

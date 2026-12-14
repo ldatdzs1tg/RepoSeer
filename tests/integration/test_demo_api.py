@@ -67,6 +67,9 @@ def test_real_orchestrator_runs_through_http_and_preserves_core_fallback():
         assert report.result_status == 'predicted' and report.prediction.probability == 0.5
         assert report.mode_used == 'CORE' and report.fallback_reason == 'model_b_unavailable'
         assert report.dependency_impact.impact_status == 'unavailable'
+        assert job['repository_url'] == 'https://github.com/synthetic/demo'
+        assert any(str(source.source_url) == 'https://api.github.com/repos/Synthetic/Demo'
+                   for source in report.sources)
 
 
 def test_every_mock_is_validated_and_known_status_never_contains_a_score():
@@ -238,6 +241,7 @@ def test_slow_research_keeps_quick_worker_available_and_duplicate_requests_reuse
 
     started, release = threading.Event(), threading.Event()
     calls = []
+    providers = []
     examples = ROOT / 'examples/application'
     replay = ReplayBundle.model_validate_json((examples / 'synthetic_agent_replay.json').read_bytes())
 
@@ -250,13 +254,29 @@ def test_slow_research_keeps_quick_worker_available_and_duplicate_requests_reuse
                 raise ProviderError('llm_incomplete_output')
             return super().research(request)
 
-    runtime = ApplicationOrchestrator(StoredAnalysisBackend.from_files([examples / 'synthetic_bundle.json']),
-        agent_factory=lambda: MultiAgentCoordinator(SlowReplay(replay), execution_mode='replay'),
-        data_dir=tmp_path)
+    class CountingBackend(StoredAnalysisBackend):
+        collection_calls = 0
+
+        def collect(self, *args):
+            self.collection_calls += 1
+            return super().collect(*args)
+
+    def agent_factory():
+        providers.append(SlowReplay(replay))
+        return MultiAgentCoordinator(providers[-1], execution_mode='replay')
+
+    backend = CountingBackend.from_files([examples / 'synthetic_bundle.json'])
+    runtime = ApplicationOrchestrator(backend, agent_factory=agent_factory, data_dir=tmp_path)
     with running_api(runtime) as (client, _):
         body = {'source': 'orchestrator', 'request': {'identifier': 'synthetic-demo'}}
         parent = wait_job(client, client.post('/api/analyses', json=body).json()['id'])
-        assert parent['report']['result_status'] != 'predicted' and not calls
+        assert parent['report']['result_status'] != 'predicted' and not calls and not providers
+        preview = parent['research_preview']
+        assert preview['eligible_specialist_count'] == len(preview['routing']) == 3
+        assert preview['provider_configured'] is True
+        assert preview['data_gaps'] and 'text_excerpt' not in json.dumps(preview)
+        assert all('selected_source_refs' not in row for row in preview['routing'])
+        assert backend.collection_calls == 1
         path = '/api/analyses/' + parent['id'] + '/research'
         assert client.post(path, json={'model': '/private/model'}).status_code == 422
         research_id = client.post(path, json={}).json()['id']
@@ -278,9 +298,19 @@ def test_slow_research_keeps_quick_worker_available_and_duplicate_requests_reuse
         assert client.post(path, json={}).json()['id'] == research_id
         assert client.get('/api/analyses/' + parent['id']).json() == parent
         artifact = tmp_path / 'analysis_runs' / parent['report']['analysis_run_id'] / 'agent_result.json'
-        assert artifact.is_file()
+        artifact_result = json.loads(artifact.read_bytes())
+        assert artifact_result['research_routing']['schema_version'] == '0.1.0'
+        assert artifact_result['research_routing']['routing'] == result['routing']
+        assert preview['routing'] == [{key: row[key] for key in expected}
+                                      for expected, row in zip(preview['routing'], result['routing'], strict=True)]
+        assert preview['data_gaps'] == [
+            {key: value for key, value in gap.items() if key != 'source_refs'} for gap in result['data_gaps']
+        ]
+        assert backend.collection_calls == 2
+        assert all(row['should_run'] for row in result['routing'])
         assert client.post('/api/analyses/00000000-0000-0000-0000-000000000001/research', json={}).status_code == 404
         mock = wait_job(client, client.post('/api/analyses', json={'source': 'mock', 'scenario': 'core'}).json()['id'])
+        assert 'research_preview' not in mock
         assert client.post('/api/analyses/' + mock['id'] + '/research', json={}).status_code == 409
 
 
@@ -293,4 +323,46 @@ def test_unconfigured_research_returns_unavailable_and_preserves_quick_report():
         job = wait_job(client, client.post(path + '/research', json={}).json()['id'])
         assert job['status'] == 'complete' and job['research']['overall_status'] == 'unavailable'
         assert job['research']['provider_calls'] == 0
+        assert parent['research_preview']['provider_configured'] is False
         assert client.get(path).json() == parent
+
+
+def test_research_without_usable_text_never_initializes_provider():
+    def unexpected_provider():
+        pytest.fail('Research without text must skip provider initialization')
+
+    runtime = ApplicationOrchestrator(StoredAnalysisBackend([]), agent_factory=unexpected_provider)
+    with running_api(runtime) as (client, _):
+        parent = wait_job(client, client.post('/api/analyses', json={
+            'source': 'orchestrator', 'request': {'identifier': 'missing-demo'},
+        }).json()['id'])
+        path = '/api/analyses/' + parent['id']
+        research = wait_job(client, client.post(path + '/research', json={}).json()['id'])['research']
+        assert research['overall_status'] == 'partial' and research['reason'] is None
+        assert research['provider_calls'] == 0 and research['grounding'] == []
+        assert len(research['routing']) == 3
+        preview = parent['research_preview']
+        assert preview['eligible_specialist_count'] == 0
+        assert len(preview['routing']) == 3
+        assert all(not row['should_run'] and row['reason_code'] == 'no_usable_text' for row in preview['routing'])
+        assert preview['data_gaps'] and all(not gap['actionable_with_available_evidence'] for gap in preview['data_gaps'])
+        assert all(not row['should_run'] and row['reason_code'] == 'no_usable_text' for row in research['routing'])
+        assert all(row['error_code'] == 'no_usable_text' and row['information_gaps'] for row in research['specialists'])
+        assert not any(gap['actionable_with_available_evidence'] or gap['research_question'] for gap in research['data_gaps'])
+        assert client.get(path).json() == parent
+
+
+def test_preview_failure_preserves_completed_quick_report(monkeypatch):
+    def broken_preview(_self, _session):
+        raise RuntimeError('private detail')
+
+    monkeypatch.setattr(ApplicationOrchestrator, 'prepare_research', broken_preview)
+    with running_api() as (client, _):
+        response = client.post('/api/analyses', json={
+            'source': 'orchestrator', 'request': {'identifier': 'synthetic-demo'},
+        })
+        assert response.status_code == 202
+        job = wait_job(client, response.json()['id'])
+        assert job['status'] == 'complete'
+        assert validate_final_report(job['report']).result_status == 'predicted'
+        assert 'research_preview' not in job and 'private detail' not in json.dumps(job)

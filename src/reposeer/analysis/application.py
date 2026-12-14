@@ -9,21 +9,28 @@ from uuid import uuid4
 
 from pydantic import Field, model_validator
 
-from reposeer.agents import MultiAgentCoordinator, MultiAgentRunResult
-from reposeer.analysis.agent_reporting import agent_request, report_agent_output
+from reposeer.agents import MultiAgentCoordinator, MultiAgentRunRequest, MultiAgentRunResult
+from reposeer.agents.orchestrator import ResearchRoutingAudit, validate_research_grounding
+from reposeer.analysis.agent_reporting import (
+    agent_request,
+    report_agent_output,
+    research_routing,
+    session_evidence,
+)
 from reposeer.analysis.application_inputs import (
     AnalysisBackend,
     AnalysisBundle,
     AnalysisInputError,
     AnalysisSession,
     AnalyzeRequest,
+    ResearchEvidence,
     ResolvedTarget,
     StoredAnalysisBackend,
     parse_identifier,
 )
 from reposeer.analysis.collection_backend import package_context
 from reposeer.analysis.core import CoreFeaturePackage, analyze_core
-from reposeer.analysis.data_gaps import assess_data_gaps
+from reposeer.analysis.data_gaps import DataGap, assess_data_gaps
 from reposeer.analysis.external import (
     EvidenceVerifier,
     ExternalContextResult,
@@ -337,22 +344,40 @@ class ApplicationOrchestrator:
             'include_agents': False, 'include_external_insights': False,
         }), allow_external=False)
 
+    def prepare_research(self, session: AnalysisSession) -> tuple[
+        tuple[ResearchEvidence, ...], list[DataGap], MultiAgentRunRequest, ResearchRoutingAudit,
+    ]:
+        """Prepare the planned handoff using only the retained Quick Analysis session."""
+        report = session.report
+        selected = session_evidence(session)
+        gaps = assess_data_gaps(report, session.package, session.bundle, evidence=selected)
+        request = agent_request(session.bundle, report.analysis_run_id, report=report, gaps=gaps, selected=selected)
+        return selected, gaps, request, research_routing(request, selected)
+
     def analyze_research(self, session: AnalysisSession) -> dict:
         report = session.report
-        gaps = assess_data_gaps(report, session.package, session.bundle)
-        request = agent_request(session.bundle, report.analysis_run_id, report=report,
-                                package=session.package, gaps=gaps)
-        reason = None
-        try:
-            coordinator = self.agent_coordinator or (self.agent_factory() if self.agent_factory else None)
-        except Exception:
-            coordinator = None
-            reason = 'agent_provider_unavailable'
+        started = perf_counter()
+        selected, gaps, request, audit = self.prepare_research(session)
+        preparation_duration = round((perf_counter() - started) * 1000)
+        # Keep an unconfigured provider distinct from a configured provider
+        # whose specialists are intentionally skipped for lack of usable evidence.
+        reason = ('agent_provider_unavailable'
+                  if self.agent_coordinator is None and self.agent_factory is None else None)
+        coordinator = None
+        if any(row.should_run for row in audit.routing):
+            try:
+                coordinator = self.agent_coordinator or (self.agent_factory() if self.agent_factory else None)
+            except Exception:
+                coordinator = None
+            if coordinator is None:
+                reason = 'agent_provider_unavailable'
         if coordinator is None:
-            reason = reason or 'agent_provider_unavailable'
             coordinator = MultiAgentCoordinator(None, execution_mode='replay', clock=self.clock)
+        max_sources, max_chars = coordinator.research_context_limits
+        audit = research_routing(request, selected, max_sources=max_sources, max_chars=max_chars)
         result = coordinator.analyze_research(request)
-        result = MultiAgentRunResult.model_validate(result.model_dump())
+        result = MultiAgentRunResult.model_validate({**result.model_dump(), 'research_routing': audit.model_dump()})
+        validate_research_grounding(request, result, max_sources, max_chars)
         if (result.analysis_run_id, result.package_id, result.cutoff_at) != (
             report.analysis_run_id, report.package_id, report.cutoff_at,
         ):
@@ -369,7 +394,11 @@ class ApplicationOrchestrator:
         except (ValueError, KeyError):
             evidence, omitted = [], len(result.research_grounding)
         if omitted:
-            limitations.append(f'{omitted} findings lack exact FinalReport source lineage.')
+            limitations.append(f'{omitted} D07 findings are supplemental because FinalReport source lineage is unavailable.')
+        if any(row.context_scope == 'repository' for row in audit.sources):
+            limitations.append('GitHub excerpts describe the mapped repository. Package-level claims require explicit text.')
+        if any(row.temporal_state == 'after_cutoff' for row in result.research_grounding):
+            limitations.append('Text observed after the cutoff is current research context only.')
         if self.data_dir is not None:
             try:
                 artifact = self.data_dir / 'analysis_runs' / report.analysis_run_id / 'agent_result.json'
@@ -377,6 +406,7 @@ class ApplicationOrchestrator:
             except OSError:
                 limitations.append('Research artifact could not be saved.')
         cited_sources = {receipt.source_ref for receipt in result.research_grounding}
+        located = {row.source_id for row in audit.sources}
         return {
             'overall_status': 'unavailable' if reason else result.overall_status,
             'reason': reason, 'analysis_run_id': report.analysis_run_id,
@@ -384,8 +414,12 @@ class ApplicationOrchestrator:
             'specialists': [row.model_dump(mode='json') for row in result.research_responses],
             'execution': [row.model_dump(mode='json') for row in result.agent_execution_statuses if row.lane == 'research'],
             'grounding': [row.model_dump(mode='json') for row in result.research_grounding],
-            'sources': [{'source_id': row.source_id, 'source_url': str(row.source_url)} for row in sources
-                        if row.source_id in cited_sources],
+            'sources': [row.model_dump(mode='json') for row in audit.sources] + [
+                {'source_id': row.source_id, 'source_url': str(row.source_url)} for row in sources
+                if row.source_id in cited_sources - located
+            ],
+            'routing': [row.model_dump(mode='json') for row in audit.routing],
+            'preparation_duration_ms': preparation_duration,
             'report_evidence': [row.model_dump(mode='json') for row in evidence],
             'limitations': limitations, 'provider_calls': result.provider_calls,
             'coverage': result.coverage_summary.model_dump(mode='json'),
@@ -409,6 +443,7 @@ class ApplicationOrchestrator:
         if cutoff > self.now():
             raise AnalysisInputError('cutoff_cannot_be_in_the_future')
         collection_duration = 0
+        research_evidence = ()
 
         def finish(report, bundle):
             context = None
@@ -418,7 +453,12 @@ class ApplicationOrchestrator:
                                     if (item := package_context(raw, target.package_id)) is not None), None)
                 loader = getattr(self.backend, 'partial_context', None)
                 _, repository = parse_identifier(request.identifier)
-                if context is None and loader and repository is None:
+                sources_unavailable = getattr(report, 'reason_code', None) == 'collection_stage_failed'
+                # An explicitly selected package can still have a valid PyPI observation
+                # when GitHub cannot verify the mapping. A rejected mapping stays rejected.
+                if context is None and loader and (
+                    repository is None or (request.package_name is not None and sources_unavailable)
+                ):
                     context = loader(target, run_id)
             except (OSError, ValueError, TypeError):
                 pass
@@ -431,7 +471,7 @@ class ApplicationOrchestrator:
             report = self._finish(report, request, bundle)
             if bundle:
                 bundle = bundle.model_copy(update={'mapping_evidence': []})
-            return AnalysisSession(request, report, bundle, context, collection_duration)
+            return AnalysisSession(request, report, bundle, context, collection_duration, research_evidence)
 
         mapping = target.bundle.core.mapping if target.bundle else None
         base = self._base(request, target.package_id, cutoff, run_id, mapping=mapping,
@@ -459,7 +499,11 @@ class ApplicationOrchestrator:
                 or (request.mode_requested == 'ENHANCED' and registered_b))})
             started = perf_counter()
             try:
-                bundle = self.backend.collect(target.model_copy(deep=True), collection_request, run_id)
+                collect_for_session = None if allow_external else getattr(self.backend, 'collect_for_session', None)
+                if collect_for_session:
+                    bundle, research_evidence = collect_for_session(target.model_copy(deep=True), collection_request, run_id)
+                else:
+                    bundle = self.backend.collect(target.model_copy(deep=True), collection_request, run_id)
             finally:
                 collection_duration = round((perf_counter() - started) * 1000)
             bundle = AnalysisBundle.model_validate(bundle.model_dump())
@@ -481,11 +525,12 @@ class ApplicationOrchestrator:
                                   clock=self.clock, analysis_run_id=run_id)
         except AnalysisInputError as error:
             codes = {'package_repository_mapping_unresolved', 'requested_repository_does_not_match_package'}
-            allowed = codes | {'reviewed_core_input_unavailable', 'core_features_unavailable',
-                               'unsupported_repository', 'collection_stage_failed', 'snapshot_raw_lineage_unavailable'}
+            source_failures = {'collection_stage_failed', 'collection_failed', 'pypi_evidence_unavailable'}
+            allowed = codes | source_failures | {'reviewed_core_input_unavailable', 'core_features_unavailable',
+                                                  'unsupported_repository', 'snapshot_raw_lineage_unavailable'}
             reason = str(error) if str(error) in allowed else 'collection_failed'
             status = ('mapping_unresolved' if reason in codes else 'unsupported' if reason == 'unsupported_repository'
-                      else 'failed' if reason in {'collection_stage_failed', 'collection_failed'} else 'insufficient_evidence')
+                      else 'failed' if reason in source_failures else 'insufficient_evidence')
             return finish(self._no_score(base, reason, status=status), None)
         except Exception:
             return finish(self._no_score(base, 'collection_or_core_analysis_failed', status='failed'), None)

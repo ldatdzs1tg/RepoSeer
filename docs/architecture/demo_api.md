@@ -76,13 +76,31 @@ citations, UTC cutoff, applicability, coverage missingness, report-only exclusio
 and independent dependency-impact scope. Synthetic data must remain labelled.
 
 A completed Quick Analysis can provide `package`, `features`, `repository_url`,
-and `timings` separately from its T-021 report. Submit JSON `{}` to
+and `timings` separately from its T-021 report. It can also include
+`research_preview` with `routing`, `data_gaps`, `eligible_specialist_count` and
+`provider_configured`. Routing exposes planned readiness, its reason and
+selected source counts. The preview uses the retained session without provider
+initialization, additional collection or artifact writes. If preparation fails,
+the completed Quick job still returns its report. The provider flag reflects
+server configuration. The final research response reflects actual execution.
+Mock jobs have no preview.
+
+`GET /api/health` reports `prepared_demo_available` when the server has the local
+synthetic fixture loaded. Mock actions are listed by `GET /api/scenarios`.
+
+To explicitly start research, submit JSON `{}` to
 `POST /api/analyses/<quick-job-id>/research`. The response contains `id`,
 `parent_id`, `source: "research"` and the job status. Poll the same GET endpoint
 with the child ID. A completed research job includes a supplemental `research`
 object with execution states, grounded insights, gaps, suggestions and sanitized
-diagnostics. The parent report is immutable. Repeated submissions reuse the same
-child while the session is retained. Mock and unfinished jobs return `409`.
+diagnostics. Its `routing` entries include the decision (`ready`,
+`no_relevant_evidence` or `no_usable_text`), selected candidates and context size
+per specialist. `sources` can include the native display URL, canonical provenance
+URL, raw IDs, field offsets, scope and observation times. The API reports
+`preparation_duration_ms` and records the versioned routing audit in the research
+artifact. Research uses supplied text without additional collection.
+The parent report is immutable. Repeated submissions reuse the same child while
+the session is retained. Mock and unfinished jobs return `409`.
 
 ## Failure and execution boundaries
 

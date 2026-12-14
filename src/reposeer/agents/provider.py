@@ -1,5 +1,6 @@
 """Bounded structured generation and explicit offline replay; SDK is live-only."""
 
+import asyncio
 import hashlib
 import json
 import math
@@ -349,6 +350,7 @@ class OpenAISpecialistLLM:
         self.trace_dir = prepare_trace_directory(trace_dir) if trace_dir is not None else None
         self.model_id, self.max_output_tokens, self.timeout = model, max_output_tokens, timeout
         self._owns_client = client is None
+        self._client_options = None
         self._extra_body = None
         self.call_diagnostics: list[ProviderCallDiagnostic] = []
         if client is None:
@@ -359,10 +361,11 @@ class OpenAISpecialistLLM:
                 from openai import OpenAI
             except ImportError:
                 raise ValueError('optional_functional_sdk_unavailable') from None
+            self._client_options = dict(api_key=key, timeout=timeout, max_retries=0,
+                                        **({'base_url': base_url} if base_url is not None else {}),
+                                        **({'default_headers': default_headers} if default_headers else {}))
             try:
-                client = OpenAI(api_key=key, timeout=timeout, max_retries=0,
-                                **({'base_url': base_url} if base_url is not None else {}),
-                                **({'default_headers': default_headers} if default_headers else {}))
+                client = OpenAI(**self._client_options)
             except Exception:
                 raise ValueError('llm_client_initialization_failed') from None
         elif hasattr(client, 'with_options'):
@@ -383,6 +386,14 @@ class OpenAISpecialistLLM:
                     pass
             raise ValueError('raw_response_tracing_unsupported')
 
+    async def _receive_before_deadline(self, remaining: float, params: dict):
+        from openai import AsyncOpenAI
+
+        # The SDK's I/O timeout can reset on each chunk. Cancel the active
+        # request when the coordinator's remaining wall-clock budget expires.
+        async with asyncio.timeout(remaining), AsyncOpenAI(**self._client_options) as client:
+            return await client.responses.with_raw_response.parse(**params)
+
     def _parse(self, data: ContractModel, schema, system_prompt: str, *, timeout=None):
         operation = {ResearchDraft: 'research', ExtractionDraft: 'extract', ReviewDraft: 'review'}[schema]
         request_ref = data.cluster_id if isinstance(data, ReviewInput) else data.request_id
@@ -394,7 +405,7 @@ class OpenAISpecialistLLM:
         try:
             raw_parse = getattr(getattr(self.client.responses, 'with_raw_response', None), 'parse', None)
             parse = raw_parse if callable(raw_parse) else self.client.responses.parse
-            received = parse(
+            params = dict(
                 model=self.model_id, store=False, max_output_tokens=self.max_output_tokens,
                 timeout=self.timeout if timeout is None else min(self.timeout, timeout),
                 text_format=schema, input=[
@@ -403,7 +414,10 @@ class OpenAISpecialistLLM:
                 ],
                 **({'extra_body': self._extra_body} if self._extra_body is not None else {}),
             )
-            if callable(raw_parse):
+            bounded = timeout is not None and self._client_options is not None
+            received = (asyncio.run(self._receive_before_deadline(timeout, params))
+                        if bounded else parse(**params))
+            if bounded or callable(raw_parse):
                 captured = _capture_raw_output(received, include_text=self.trace_dir is not None)
                 if captured.get('response_status') == 'incomplete':
                     raise ProviderError('llm_incomplete_output')

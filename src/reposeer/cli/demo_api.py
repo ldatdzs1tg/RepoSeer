@@ -56,10 +56,13 @@ def demo_api(
     try:
         backend = CollectionAnalysisBackend(data_dir) if live else StoredAnalysisBackend.from_files(
             input_bundle if input_bundle is not None else sorted((data_dir / 'analysis_inputs').glob('*.json')))
+        prepared_demo = isinstance(backend, StoredAnalysisBackend) and any(
+            bundle.core.snapshot.package_id == 'pypi:synthetic-demo' for bundle in backend.bundles)
         jobs = AnalysisJobs(ApplicationOrchestrator(backend, model_path=model,
             official_status_provider=ReviewedOutcomeStatusProvider(official_outcomes) if official_outcomes else None,
             agent_factory=agent_factory if agent_replay or agent_live else None,
-            reports_dir=data_dir / 'reports/analysis', data_dir=data_dir), mock_dir)
+            reports_dir=data_dir / 'reports/analysis', data_dir=data_dir), mock_dir,
+            prepared_demo_available=prepared_demo)
         server = make_server(jobs, port, origin)
         typer.echo(f'RepoSeer API ready: http://127.0.0.1:{port}/api/health; frontend origin: {origin}')
         server.serve_forever(poll_interval=0.2)

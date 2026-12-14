@@ -1,11 +1,14 @@
 """Deterministic questions about the evidence available for one analysis."""
 
+from itertools import chain
+
 from pydantic import Field
 
-from reposeer.analysis.application_inputs import AnalysisBundle, PackageContext
+from reposeer.analysis.application_inputs import AnalysisBundle, PackageContext, ResearchEvidence
+from reposeer.analysis.research_evidence import external_evidence, pypi_evidence, select_evidence
 from reposeer.contracts.analysis import FinalReport
 from reposeer.contracts.models import ContractModel
-from reposeer.contracts.specialist_agents import Specialist
+from reposeer.contracts.specialist_agents import ROUTES, Specialist
 
 
 class DataGap(ContractModel):
@@ -15,12 +18,13 @@ class DataGap(ContractModel):
     suggested_specialist: Specialist | None = None
     source_refs: list[str] = Field(default_factory=list)
     research_question: str | None = None
+    actionable_with_available_evidence: bool = False
 
 
 def assess_data_gaps(report: FinalReport, package: PackageContext | None,
-                     bundle: AnalysisBundle | None = None) -> list[DataGap]:
+                     bundle: AnalysisBundle | None = None, *,
+                     evidence: tuple[ResearchEvidence, ...] | None = None) -> list[DataGap]:
     gaps = []
-    refs = [package.source.source_id] if package else []
     missing = bundle.core.snapshot.missing_fields if bundle else []
     if missing:
         names = ', '.join(row.field_path.removeprefix('features.').replace('_', ' ') for row in missing)
@@ -39,19 +43,39 @@ def assess_data_gaps(report: FinalReport, package: PackageContext | None,
     if reason and report.result_status not in {'already_abandoned', 'scheduled_cessation'}:
         gaps.append(DataGap(gap_code=reason, category='model_availability',
                             description='Model score unavailable: ' + reason.replace('_', ' ') + '.'))
+    if evidence is None:
+        evidence = select_evidence(chain(pypi_evidence(package) if package else (),
+                                         external_evidence(bundle.external if bundle else None)))
+    if bundle and bundle.agents is not None:
+        refs = {child.agent_kind: sorted({row.source_ref for row in child.candidates if row.text_excerpt}
+                                       | (set(child.description_source_refs) if child.package_description else set()))
+                for child in bundle.agents.research_requests}
+    else:
+        refs = {
+            kind: list(dict.fromkeys(item.source_ref for item in evidence if item.topic_hint == topic))
+            for kind, (topic, _) in ROUTES.items()
+        }
+
+    def add(kind, category, present_code, missing_code, present_text, missing_text, question):
+        related = refs.get(kind, [])
+        gaps.append(DataGap(
+            gap_code=present_code if related else missing_code, category=category,
+            description=present_text if related else missing_text, suggested_specialist=kind,
+            source_refs=related, research_question=question if related else None,
+            actionable_with_available_evidence=bool(related),
+        ))
+
     if report.result_status not in {'already_abandoned', 'scheduled_cessation'}:
-        gaps.append(DataGap(gap_code='maintenance_policy_unverified', category='maintenance_evidence',
-            description='Official lifecycle status or support policy needs evidence.',
-            suggested_specialist='maintenance_lifecycle', source_refs=refs,
-            research_question='Does the supplied evidence distinguish release inactivity from an official end-of-support announcement?'))
-    gaps.extend([
-        DataGap(gap_code='functional_scope_unverified', category='functional_context',
-            description='Supported functionality and use cases need source context.',
-            suggested_specialist='functional_trend_demand', source_refs=refs,
-            research_question='What functionality and use cases are explicitly described in the supplied text?'),
-        DataGap(gap_code='migration_evidence_unverified', category='migration_evidence',
-            description='Comparison, compatibility and actual migration require distinct evidence.',
-            suggested_specialist='alternatives_migration', source_refs=refs,
-            research_question='Does the supplied text describe an alternative, compatibility, or an actual migration?'),
-    ])
+        add('maintenance_lifecycle', 'maintenance_evidence', 'maintenance_policy_unverified',
+            'lifecycle_text_missing', 'Lifecycle text is available; official status requires independent verification.',
+            'No relevant lifecycle or support text is available.',
+            'What maintenance or support commitments does the supplied text explicitly describe?')
+    add('functional_trend_demand', 'functional_context', 'demand_not_established',
+        'functional_text_missing', 'Functional text is available; demand and adoption still need supporting observations.',
+        'No meaningful package description or functional discussion is available.',
+        'Which capabilities or reported use cases does the supplied text support?')
+    add('alternatives_migration', 'migration_evidence', 'migration_unverified',
+        'comparative_text_missing', 'Comparative or compatibility text is available; an actual migration still needs evidence.',
+        'No relevant alternative, compatibility or migration text is available.',
+        'Which relationship does the source describe: comparison, compatibility, replacement, or a reported migration?')
     return gaps
