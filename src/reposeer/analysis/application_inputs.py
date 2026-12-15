@@ -146,6 +146,7 @@ class PackageContext(ContractModel):
     package_id: PackageId
     source: SourceProvenance
     description: str | None = Field(default=None, max_length=2000)
+    summary: str | None = Field(default=None, max_length=280)
     description_truncated: bool = False
     description_field: Literal['info.description', 'info.summary'] = 'info.description'
     version: str | None = Field(default=None, max_length=128)

@@ -1172,7 +1172,10 @@ def test_trace_disabled_uses_normal_parse_once_and_creates_no_files(tmp_path):
     draft = ResearchDraft.model_validate(example('multi_agent_replay')['research'][0]['output'])
     def normal(**kwargs):
         calls.append(kwargs)
-        return SimpleNamespace(status='completed', output=[], output_parsed=draft)
+        return SimpleNamespace(status='completed', output=[
+            SimpleNamespace(type='reasoning', content=None),
+            SimpleNamespace(type='message', content=[SimpleNamespace(type='output_text')]),
+        ], output_parsed=draft)
     provider = OpenAISpecialistLLM(model='synthetic-model', client=SimpleNamespace(
         responses=SimpleNamespace(parse=normal, with_raw_response=None)))
     assert provider.research(demo().research_requests[0]) == draft

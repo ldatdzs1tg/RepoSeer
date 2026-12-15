@@ -8,8 +8,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=mvp-integration-20261213">
-  <script type="module" src="app.js?v=mvp-integration-20261213"></script>
+  <link rel="stylesheet" href="styles.css?v=mvp-20261215">
+  <script type="module" src="app.js?v=mvp-20261215"></script>
 </head>
 <body>
   <div class="ambient-bg" aria-hidden="true">
@@ -207,67 +207,57 @@
           <span>Synthetic example — for demonstration only</span>
         </div>
 
-        <section class="panel research-section" id="package-overview" aria-label="Package overview" hidden></section>
-        <div class="summary-grid">
-          <section class="panel spotlight-card outcome" id="outcome"></section>
-          <section class="panel spotlight-card outcome" id="maintenance-status"></section>
+        <div class="tabs report-tabs" role="tablist" aria-label="Package report">
+          <button type="button" role="tab" id="tab-overview" aria-selected="true" aria-controls="report-overview">Overview</button>
+          <button type="button" role="tab" id="tab-activity" aria-selected="false" aria-controls="report-activity" tabindex="-1">Activity</button>
+          <button type="button" role="tab" id="tab-maintenance" aria-selected="false" aria-controls="report-maintenance" tabindex="-1">Maintenance</button>
+          <button type="button" role="tab" id="tab-insights" aria-selected="false" aria-controls="report-insights" tabindex="-1">AI Insights</button>
+          <button type="button" role="tab" id="tab-sources" aria-selected="false" aria-controls="report-sources" tabindex="-1">Sources &amp; details</button>
+        </div>
+        <div id="report-overview" class="report-panel" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
+          <section class="panel research-section" id="package-overview" aria-label="Package overview"></section>
           <section class="panel spotlight-card impact" id="impact-card" hidden></section>
         </div>
-
-        <section class="panel research-section" id="data-quality" aria-label="Data quality"></section>
-        <section class="panel research-section" id="research-section" aria-labelledby="research-heading" hidden>
-          <h3 id="research-heading">AI-assisted Analysis</h3>
-          <p class="muted">Analyze the available evidence without collecting additional data.</p>
-          <div id="research-preview"></div>
-          <div class="research-actions">
-            <button type="button" class="secondary" id="research-start" aria-describedby="research-progress">Run AI-assisted Analysis</button>
-            <button type="button" class="secondary" id="research-new" hidden>Start a new analysis</button>
-            <span id="research-elapsed" hidden></span>
+        <div id="report-activity" class="report-panel" role="tabpanel" aria-labelledby="tab-activity" tabindex="0" hidden>
+          <section class="panel research-section" id="package-activity" aria-label="Package activity"></section>
+        </div>
+        <div id="report-maintenance" class="report-panel" role="tabpanel" aria-labelledby="tab-maintenance" tabindex="0" hidden>
+          <div class="summary-grid">
+            <section class="panel spotlight-card outcome" id="outcome"></section>
+            <section class="panel spotlight-card outcome" id="maintenance-status"></section>
           </div>
-          <p id="research-progress" class="muted" role="status" aria-live="polite"></p>
-          <div id="research-result"></div>
-        </section>
-        <details class="workspace-disclosure report-disclosure">
-          <summary>Advanced report details</summary>
-          <div class="tabs-container">
-            <div class="tabs" role="tablist" aria-label="Report details">
-              <button role="tab" id="tab-evidence" aria-selected="true" aria-controls="details" data-tab="evidence">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-                <span>Evidence</span>
-                <span id="evidence-count" class="counter-badge">0</span>
-              </button>
-              <button role="tab" id="tab-coverage" aria-selected="false" aria-controls="details" data-tab="coverage" tabindex="-1">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
-                <span>Data coverage</span>
-                <span id="coverage-count" class="counter-badge">0</span>
-              </button>
-              <button role="tab" id="tab-sources" aria-selected="false" aria-controls="details" data-tab="sources" tabindex="-1">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
-                <span>Sources & cutoff</span>
-                <span id="sources-count" class="counter-badge">0</span>
-              </button>
-              <button role="tab" id="tab-model" aria-selected="false" aria-controls="details" data-tab="model" tabindex="-1">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2" ry="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>
-                <span>Model & limitations</span>
-              </button>
+        </div>
+        <div id="report-insights" class="report-panel" role="tabpanel" aria-labelledby="tab-insights" tabindex="0" hidden>
+          <section class="panel research-section" id="research-section" aria-labelledby="research-heading" hidden>
+            <h3 id="research-heading">AI Insights</h3>
+            <p class="muted">Review findings from the evidence already collected.</p>
+            <div id="research-preview"></div>
+            <div class="research-actions">
+              <button type="button" class="secondary" id="research-start" aria-describedby="research-progress">Generate insights</button>
+              <button type="button" class="secondary" id="research-new" hidden>Start a new analysis</button>
+              <span id="research-elapsed" hidden></span>
             </div>
+            <p id="research-progress" class="muted" role="status" aria-live="polite"></p>
+            <div id="research-result"></div>
+          </section>
+        </div>
+        <div id="report-sources" class="report-panel" role="tabpanel" aria-labelledby="tab-sources" tabindex="0" hidden>
+          <section class="panel research-section" id="data-quality" aria-label="Data quality"></section>
+          <div id="details"></div>
+          <div class="report-actions">
+            <button id="inspect-json" class="secondary action-btn" type="button" title="Inspect formatted JSON">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+              <span>Inspect JSON</span>
+            </button>
+            <button id="copy-json" class="secondary action-btn" type="button" title="Copy report JSON to clipboard">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              <span>Copy JSON</span>
+            </button>
+            <button id="download" class="secondary action-btn" type="button" title="Download original FinalReport JSON">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span>Download JSON</span>
+            </button>
           </div>
-
-          <section id="details" class="panel details" role="tabpanel" aria-labelledby="tab-evidence"></section>
-        </details>
-        <div class="report-actions">
-          <button id="inspect-json" class="secondary action-btn" type="button" title="Inspect formatted JSON">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-            <span>Inspect JSON</span>
-          </button>
-          <button id="copy-json" class="secondary action-btn" type="button" title="Copy report JSON to clipboard">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-            <span>Copy JSON</span>
-          </button>
-          <button id="download" class="secondary action-btn" type="button" title="Download original FinalReport JSON">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            <span>Download JSON</span>
-          </button>
         </div>
       </section>
 

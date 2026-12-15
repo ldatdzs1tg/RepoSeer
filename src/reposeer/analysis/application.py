@@ -2,12 +2,15 @@
 
 from collections.abc import Callable
 from datetime import UTC, datetime
+from logging import getLogger
 from pathlib import Path
 from time import perf_counter
-from typing import Protocol
+from traceback import extract_tb
+from typing import Protocol, get_args
 from uuid import uuid4
 
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationError, model_validator
+from pydantic_core import ErrorType
 
 from reposeer.agents import MultiAgentCoordinator, MultiAgentRunRequest, MultiAgentRunResult
 from reposeer.agents.orchestrator import ResearchRoutingAudit, validate_research_grounding
@@ -55,6 +58,28 @@ from reposeer.maintenance.labels import HistoricalOfficialStatus
 from reposeer.pipelines.maintenance import MaintenancePipeline
 
 POLICY_VERSION = 'application-0.1.0'
+logger = getLogger(__name__)
+
+
+def _log_analysis_failure(run_id: str, stage: str, error: Exception) -> None:
+    issues = []
+    if isinstance(error, ValidationError):
+        schema = AnalysisBundle.model_json_schema()
+        fields = set(schema.get('properties', {}))
+        for definition in schema.get('$defs', {}).values():
+            fields.update(definition.get('properties', {}))
+        for issue in error.errors(include_input=False, include_context=False, include_url=False)[:5]:
+            path = '.'.join(str(part) if type(part) is int and 0 <= part <= 1_000_000
+                            else part if isinstance(part, str) and part in fields
+                            else '<unknown>' for part in issue['loc'][:8])
+            kind = issue['type'] if issue['type'] in get_args(ErrorType) else 'unknown_validation_error'
+            issues.append((path or '$', kind))
+    frames = [frame for frame in extract_tb(error.__traceback__)
+              if 'reposeer' in Path(frame.filename).parent.parts]
+    location = f'{Path(frames[-1].filename).name}:{frames[-1].lineno}' if frames else None
+    logger.warning('analysis_run_id=%s stage=%s code=collection_or_core_analysis_failed '
+                   'exception=%s location=%s validation_issues=%s',
+                   run_id, stage, type(error).__name__, location, issues)
 
 
 class OfficialContext(ContractModel):
@@ -485,6 +510,8 @@ class ApplicationOrchestrator:
             return finish(self._no_score(base, 'official_status_check_failed', status='failed'), None)
         if known is not None:
             return finish(known, target.bundle)
+        stage = 'collection'
+        collected_base = None
         try:
             registered_b = False
             if self.enhanced_model is not None:
@@ -506,6 +533,7 @@ class ApplicationOrchestrator:
                     bundle = self.backend.collect(target.model_copy(deep=True), collection_request, run_id)
             finally:
                 collection_duration = round((perf_counter() - started) * 1000)
+            stage = 'bundle_validation'
             bundle = AnalysisBundle.model_validate(bundle.model_dump())
             core = bundle.core
             if core.snapshot.package_id != target.package_id or (
@@ -514,12 +542,14 @@ class ApplicationOrchestrator:
                 raise ValueError('collected_package_or_cutoff_mismatch')
             collected_base = self._base(request, target.package_id, core.snapshot.cutoff_at, run_id,
                                         mapping=core.mapping, sources=core.sources)
+            stage = 'official_status'
             known = self._known_report(collected_base, self._official(bundle, target.package_id, core.snapshot.cutoff_at))
             if known is not None:
                 return finish(known, bundle)
             # The merged ledger was evaluated above; do not resurrect a revoked
             # embedded status inside the lower-level analyzer.
             inference_core = core.model_copy(deep=True, update={'official_status': None, 'official_evidence': []})
+            stage = 'core_analysis'
             report = analyze_core(inference_core, self.model_path,
                                   mode_requested=request.mode_requested, purpose=request.purpose,
                                   clock=self.clock, analysis_run_id=run_id)
@@ -532,8 +562,10 @@ class ApplicationOrchestrator:
             status = ('mapping_unresolved' if reason in codes else 'unsupported' if reason == 'unsupported_repository'
                       else 'failed' if reason in source_failures else 'insufficient_evidence')
             return finish(self._no_score(base, reason, status=status), None)
-        except Exception:
-            return finish(self._no_score(base, 'collection_or_core_analysis_failed', status='failed'), None)
+        except Exception as error:
+            _log_analysis_failure(run_id, stage, error)
+            failure = self._no_score(collected_base or base, 'collection_or_core_analysis_failed', status='failed')
+            return finish(failure, bundle if collected_base is not None else None)
         if report.result_status in {'already_abandoned', 'scheduled_cessation'}:
             return finish(report, bundle)
         reason = (self._model_b_reason(core, request) if request.mode_requested == 'ENHANCED'
