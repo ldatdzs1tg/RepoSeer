@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from reposeer.analysis.application import ApplicationOrchestrator
 from reposeer.analysis.application_inputs import AnalysisInputError, AnalysisSession, AnalyzeRequest
+from reposeer.analysis.collection_backend import CollectionAnalysisBackend
 from reposeer.collectors.package.release_census import CurrentReleaseCensus
 from reposeer.contracts.analysis import validate_final_report
 from reposeer.contracts.identity import add_calendar_months, canonical_github_url, checked_timestamp
@@ -27,6 +28,13 @@ SCENARIOS = {
     'abandoned': ('Known cessation', 'final_report_already_abandoned.json'),
     'scheduled': ('Scheduled cessation', 'final_report_scheduled_cessation.json'),
     'no-score': ('No score', 'final_report_no_score.json'),
+}
+
+
+SAFE_INPUT_ERRORS = {
+    'invalid_identifier', 'github_mapping_unresolved', 'github_package_selection_required',
+    'requested_repository_does_not_match_package', 'package_selection_mismatch',
+    'resolved_package_mismatch', 'cutoff_cannot_be_in_the_future',
 }
 
 
@@ -134,6 +142,18 @@ class AnalysisJobs:
         self.quick_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='reposeer-quick')
         self.research_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='reposeer-research')
 
+    def capabilities(self) -> dict[str, bool]:
+        runtime = self.orchestrator
+        return {
+            'prediction_model_configured': getattr(runtime, 'model_path', None) is not None,
+            'official_notice_provider_configured': getattr(runtime, 'official_status_provider', None) is not None,
+            'ai_analysis_configured': (getattr(runtime, 'agent_coordinator', None) is not None
+                                       or getattr(runtime, 'agent_factory', None) is not None),
+            'enhanced_model_configured': getattr(runtime, 'enhanced_model', None) is not None,
+            'dependency_dataset_configured': getattr(runtime, 'impact_provider', None) is not None,
+            'live_collection': isinstance(getattr(runtime, 'backend', None), CollectionAnalysisBackend),
+        }
+
     def _reserve(self, *, research: bool, protect: str | None = None) -> None:
         active = {'queued', 'running'}
         if sum(job['status'] in active and self._is_research(job) == research
@@ -232,6 +252,10 @@ class AnalysisJobs:
                     report = self.orchestrator.analyze_repository(submission.request.identifier, **options)
             payload = {'report': validate_final_report(report).model_dump(mode='json')}
             if session is not None:
+                payload['official_check'] = {
+                    'provider_configured': getattr(self.orchestrator, 'official_status_provider', None) is not None,
+                    'status': session.official_check_status,
+                }
                 payload['timings'] = {
                     'quick_collection_duration_ms': session.collection_duration_ms,
                 }
@@ -280,8 +304,7 @@ class AnalysisJobs:
                 self.jobs[job_id].update(status='complete', **payload)
         except AnalysisInputError as error:
             safe_code = str(error)
-            if safe_code not in {'github_mapping_unresolved', 'github_package_selection_required',
-                                 'cutoff_cannot_be_in_the_future'}:
+            if safe_code not in SAFE_INPUT_ERRORS:
                 safe_code = 'analysis_failed'
             with self.lock:
                 self.jobs[job_id].update(status='failed', error=safe_code)
@@ -354,7 +377,8 @@ def make_server(jobs: AnalysisJobs, port: int = 8765,
         def do_GET(self):
             if self.path == '/api/health':
                 self.respond(200, {'status': 'ok', 'api_version': '1',
-                                   'prepared_demo_available': jobs.prepared_demo_available})
+                                   'prepared_demo_available': jobs.prepared_demo_available,
+                                   'capabilities': jobs.capabilities()})
             elif self.path == '/api/scenarios':
                 self.respond(200, {'scenarios': [{'id': key, 'label': SCENARIOS[key][0]} for key in jobs.mocks]})
             elif self.path.startswith('/api/analyses/'):
@@ -390,9 +414,16 @@ def make_server(jobs: AnalysisJobs, port: int = 8765,
                     result = jobs.submit(Submission.model_validate_json(body))
             except KeyError:
                 self.respond(404, {'error': 'job_not_found'})
-            except (ValueError, ValidationError) as error:
+            except ValidationError as error:
+                code = next((str(cause) for item in error.errors(include_input=False, include_url=False)
+                             if isinstance(cause := item.get('ctx', {}).get('error'), AnalysisInputError)
+                             and str(cause) in SAFE_INPUT_ERRORS), 'invalid_submission')
+                self.respond(422, {'error': code})
+            except ValueError as error:
                 if str(error) == 'quick_analysis_required':
                     self.respond(409, {'error': 'quick_analysis_required'})
+                elif (submission := str(error)) in SAFE_INPUT_ERRORS | {'invalid_mock_scenario'}:
+                    self.respond(422, {'error': submission})
                 else:
                     self.respond(422, {'error': 'invalid_submission'})
             except OverflowError:

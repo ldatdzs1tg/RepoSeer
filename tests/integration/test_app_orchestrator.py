@@ -134,7 +134,9 @@ def test_known_status_precedes_collection_and_model_load(bundle, scheduled):
         NoCollection([bundle]), model_path=Path('nonexistent.json'), clock=lambda: NOW,
         official_status_provider=Ledger(official_context(bundle, scheduled=scheduled)),
     )
-    report = runtime.analyze_repository('synthetic-demo', mode_requested='ENHANCED')
+    session = runtime.analyze_quick('synthetic-demo', mode_requested='ENHANCED')
+    assert session.official_check_status == 'verified_notice'
+    report = session.report
     assert report.result_status == ('scheduled_cessation' if scheduled else 'already_abandoned')
     assert report.mode_used is None and report.enhanced_status == 'not_run'
     assert 'prediction' not in report.model_dump() and 'probability' not in report.model_dump()
@@ -166,8 +168,9 @@ def test_stored_core_official_status_short_circuits_the_model(bundle):
     context = official_context(bundle)
     bundle.core.official_status = context.statuses[0]
     bundle.core.official_evidence = context.evidence
-    report = ApplicationOrchestrator(StoredAnalysisBackend([bundle]), clock=lambda: NOW).analyze_repository('synthetic-demo')
-    assert report.result_status == 'already_abandoned'
+    session = ApplicationOrchestrator(StoredAnalysisBackend([bundle]), clock=lambda: NOW).analyze_quick('synthetic-demo')
+    assert session.report.result_status == 'already_abandoned'
+    assert session.official_check_status == 'verified_notice'
 
 
 def test_verified_github_reverse_mapping_and_monorepo_selection(bundle):

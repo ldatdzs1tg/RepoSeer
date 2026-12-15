@@ -162,6 +162,7 @@ class AnalysisSession:
     package: PackageContext | None = None
     collection_duration_ms: int = 0
     research_evidence: tuple[ResearchEvidence, ...] = ()
+    official_check_status: Literal['unknown', 'not_configured', 'no_matching_notice', 'verified_notice', 'failed'] = 'unknown'
 
     @property
     def analysis_run_id(self) -> str:

@@ -23,7 +23,7 @@
     </a>
     <span class="topbar-label">Package Intelligence</span>
     <div class="header-actions">
-      <span class="connection" id="connection" role="status">Connecting to API…</span>
+      <span class="connection" id="connection" role="status" title="Connected status applies to the RepoSeer backend. External sources are checked during analysis.">Connecting to server…</span>
       <button type="button" id="reconnect-api" class="secondary" hidden>Reconnect</button>
       <label class="theme-control" title="Toggle dark mode">
         <input type="checkbox" id="theme-toggle" aria-label="Dark mode">
@@ -91,10 +91,10 @@
             <details id="advanced-options" class="workspace-disclosure settings">
               <summary>Analysis settings</summary>
               <div class="options">
-                <label>Analysis type<select id="purpose"><option value="current_inference" selected>Current analysis</option><option value="retrospective_analysis">Historical analysis</option></select></label>
-                <label>Cutoff in UTC <span class="muted">(optional)</span><input type="datetime-local" id="cutoff" step="1"></label>
-                <label>Analysis mode<select id="mode"><option value="CORE">Standard</option><option value="ENHANCED">Experimental enhanced</option></select></label>
-                <label class="check"><input type="checkbox" id="impact"> Include dependency impact</label>
+                <label>Analysis type<select id="purpose" aria-describedby="purpose-help"><option value="current_inference" selected>Current analysis</option><option value="retrospective_analysis">Historical analysis</option></select><small class="muted" id="purpose-help">Analyze using the latest available observations.</small></label>
+                <label>Analysis date (UTC)<input type="datetime-local" id="cutoff" step="1" aria-describedby="cutoff-help"><small class="muted" id="cutoff-help">Enter the date and time in UTC. Required for historical analysis.</small></label>
+                <label>Analysis mode<select id="mode" aria-describedby="mode-help"><option value="CORE">Standard analysis</option><option value="ENHANCED">Enhanced analysis</option></select><small id="mode-help" class="muted">Standard analysis uses PyPI and GitHub data. Enhanced analysis requires an additional compatible prediction model.</small></label>
+                <label><span><input type="checkbox" id="impact" aria-describedby="impact-help"> Dependent packages</span><small id="impact-help" class="muted">Shows packages that depend on this library in an available dependency dataset.</small></label>
               </div>
             </details>
           </div>
@@ -151,7 +151,9 @@
             <section class="panel" id="outcome"></section>
             <section class="panel" id="maintenance-status"></section>
           </div>
+          <section class="panel" id="observed-maintenance"></section>
           <section class="panel" id="observed-indicators"></section>
+          <section class="panel" id="maintenance-insights"></section>
         </div>
         <div id="report-insights" class="report-panel" role="tabpanel" aria-labelledby="tab-insights" tabindex="0" hidden>
           <section class="panel" id="research-section" aria-labelledby="research-heading">
@@ -160,7 +162,7 @@
             <div id="research-preview"></div>
             <div class="research-actions">
               <button type="button" class="primary" id="research-start" aria-describedby="research-progress">Generate insights</button>
-              <button type="button" class="secondary" id="research-new" hidden>Start a new analysis</button>
+              <button type="button" class="secondary" id="research-new" hidden>Prepare a new package analysis</button>
               <span id="research-elapsed" hidden></span>
             </div>
             <p id="research-progress" class="muted" role="status" aria-live="polite"></p>

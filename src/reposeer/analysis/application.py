@@ -469,6 +469,23 @@ class ApplicationOrchestrator:
             raise AnalysisInputError('cutoff_cannot_be_in_the_future')
         collection_duration = 0
         research_evidence = ()
+        official_check_status = 'unknown'
+
+        def check_official(context, bundle, *, evaluate=True):
+            nonlocal official_check_status
+            try:
+                official = self._official(bundle, target.package_id, context['cutoff_at'])
+                known = self._known_report(context, official) if evaluate else None
+            except Exception:
+                official_check_status = 'failed'
+                raise
+            if known is not None:
+                official_check_status = 'verified_notice'
+            elif self.official_status_provider is not None or official.statuses:
+                official_check_status = 'no_matching_notice' if evaluate else 'unknown'
+            else:
+                official_check_status = 'not_configured'
+            return known
 
         def finish(report, bundle):
             context = None
@@ -496,16 +513,18 @@ class ApplicationOrchestrator:
             report = self._finish(report, request, bundle)
             if bundle:
                 bundle = bundle.model_copy(update={'mapping_evidence': []})
-            return AnalysisSession(request, report, bundle, context, collection_duration, research_evidence)
+            return AnalysisSession(
+                request, report, bundle, context, collection_duration, research_evidence,
+                official_check_status=official_check_status,
+            )
 
         mapping = target.bundle.core.mapping if target.bundle else None
         base = self._base(request, target.package_id, cutoff, run_id, mapping=mapping,
                           sources=target.bundle.core.sources if target.bundle else [])
         try:
-            official = self._official(target.bundle, target.package_id, cutoff)
             _, requested_repository = parse_identifier(request.identifier)
             # URL input still needs the package/repository binding checked upstream.
-            known = self._known_report(base, official) if requested_repository is None or mapping is not None else None
+            known = check_official(base, target.bundle, evaluate=requested_repository is None or mapping is not None)
         except Exception:
             return finish(self._no_score(base, 'official_status_check_failed', status='failed'), None)
         if known is not None:
@@ -543,7 +562,7 @@ class ApplicationOrchestrator:
             collected_base = self._base(request, target.package_id, core.snapshot.cutoff_at, run_id,
                                         mapping=core.mapping, sources=core.sources)
             stage = 'official_status'
-            known = self._known_report(collected_base, self._official(bundle, target.package_id, core.snapshot.cutoff_at))
+            known = check_official(collected_base, bundle)
             if known is not None:
                 return finish(known, bundle)
             # The merged ledger was evaluated above; do not resurrect a revoked
@@ -575,7 +594,7 @@ class ApplicationOrchestrator:
         data, external = self._optional_context(report, bundle, request, wants_external)
         # Recheck only an independent ledger after optional stages; agents cannot set official status.
         try:
-            known = self._known_report(data, self._official(bundle, target.package_id, core.snapshot.cutoff_at))
+            known = check_official(data, bundle)
         except Exception:
             failure_base = self._base(request, target.package_id, core.snapshot.cutoff_at, run_id,
                                       mapping=core.mapping, sources=core.sources)

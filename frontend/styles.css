@@ -354,7 +354,7 @@ td small { display: block; }
 .research-topics .research-specialist { background: var(--surface); }
 .research-finding { margin-top: 8px; padding: 9px 0 2px; border-top: 1px solid var(--border); }
 .research-finding > details { margin-top: 8px; }
-.research-topics .finding-qualifier { margin-top: 6px; color: var(--warning); font-size: 12px; }
+.research-topics .finding-qualifier, #maintenance-insights .finding-qualifier { margin-top: 6px; color: var(--warning); font-size: 12px; }
 .research-quote, .citation blockquote, #maintenance-status blockquote {
   margin: 6px 0; padding: 8px 12px; background: var(--surface-muted);
   border-left: 3px solid var(--primary-border); white-space: pre-wrap; overflow-wrap: anywhere;
