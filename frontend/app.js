@@ -1001,7 +1001,7 @@ async function submit(body) {
     const waitingTime = stopTimer();
     const tag = job.source === 'mock' ? scenarioLabels.get(body.scenario) || human(body.scenario) : '';
     const entry = {
-      job, tag, waitingTime, research: { phase: 'idle' },
+      job, tag, waitingTime, requestedCutoff: body.request?.cutoff_at ?? null, research: { phase: 'idle' },
       time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
     };
     sessionHistory.unshift(entry);
@@ -1225,9 +1225,10 @@ function render() {
   demo.hidden = !reportScenarioLabel;
   demo.textContent = reportScenarioLabel;
   $('synthetic-notice').hidden = !(reportSource === 'mock' || report.package_id === 'pypi:synthetic-demo');
-  const historical = report.purpose !== 'current_inference' || Boolean(pkg?.source?.retrieved_at > report.cutoff_at);
+  const { requestedCutoff } = activeEntry;
+  const historical = report.purpose === 'retrospective_analysis' || requestedCutoff != null;
   $('report-context').textContent = historical
-    ? 'Historical cutoff ' + date(report.cutoff_at) + (pkg?.version ? ' · Version shown as observed ' + shortDate(pkg.source?.retrieved_at) : '')
+    ? 'Historical cutoff ' + date(requestedCutoff ?? report.cutoff_at) + (pkg?.version ? ' · Version shown as observed ' + shortDate(pkg.source?.retrieved_at) : '')
     : 'Analysis cutoff ' + date(report.cutoff_at);
 
   const description = $('report-description');
