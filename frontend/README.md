@@ -26,7 +26,7 @@ Open **http://localhost:5173** (use this exact origin with the default backend
 configuration). Windows users can use `python` instead of `python3`; the backend
 command may be written on one line in PowerShell.
 
-Enter a PyPI package and click **Analyze**. Open **Advanced options** for the
+Enter a PyPI package and click **Analyze**. Open **Analysis settings** for the
 analysis mode, purpose, UTC cutoff, PyPI mapping, and dependency impact.
 GitHub repository URLs require a verified package mapping.
 
@@ -34,11 +34,15 @@ GitHub repository URLs require a verified package mapping.
 command above also enables **Use synthetic-demo package**. Choose that preset,
 then click **Analyze** to run the prepared synthetic Quick Analysis.
 
-The Quick Analysis report shows package observations, prediction or the reason
-it is unavailable, data quality, and specialist readiness. Choose **Run
-AI-assisted Analysis** to review the evidence. The Quick report remains visible
-while the separate job runs. Research shows outcomes, grounded quotes, scope,
-observation dates, gaps, and limitations. Use **Reconnect to analysis** if
+The report opens on **Overview**. **Activity** shows validated package measurements and,
+when an eligible retained PyPI inventory is available, monthly releases, cumulative
+observed releases and recent versions. **Maintenance** shows the model estimate and
+independently verified official status. **Sources & details** holds availability,
+provenance and the original report export.
+
+Open **AI Insights** and choose **Generate insights** to start a separate job.
+You can explore the rest of the report while it runs. Findings include supporting
+quotes, scope and historical qualifications. Use **Reconnect to analysis** if
 polling is interrupted.
 
 For real prepared inputs, replace the input bundle and model options. For current
@@ -49,14 +53,14 @@ submits a separate research job using the completed quick job ID.
 
 Live collection can show the six PyPI release features before a model is selected.
 Unsupported GitHub activity features stay unknown. With valid inputs and no
-configured model, the report shows **No score available** with
+configured model, the report shows **Prediction unavailable** with
 `model_not_configured`; the package overview and available features remain visible.
 
 To display existing independently reviewed package status while collection is still
 running, add `--official-outcomes <approved-outcomes.jsonl>` to the backend command.
 For example, `data/d09/model-a-minimum-v1/approved-outcomes-v1.jsonl` contains retained
 reviews for `rocketchat-async`, `prototype-zne` and `rossum`. Type a reviewed package
-name and choose **Current inference**. A valid known status shows the notice,
+name and choose **Current analysis**. A valid known status shows the notice,
 effective date and verification without loading a model or waiting for unfinished
 batches. Other packages still follow the configured collection/model path; this
 does not approve a prediction model. Repeat the option to include additional

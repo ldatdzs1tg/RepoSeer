@@ -4,6 +4,7 @@ import json
 import socket
 import threading
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -15,8 +16,9 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from reposeer.analysis.application import ApplicationOrchestrator
 from reposeer.analysis.application_inputs import AnalysisInputError, AnalysisSession, AnalyzeRequest
+from reposeer.collectors.package.release_census import CurrentReleaseCensus
 from reposeer.contracts.analysis import validate_final_report
-from reposeer.contracts.identity import canonical_github_url
+from reposeer.contracts.identity import add_calendar_months, canonical_github_url, checked_timestamp
 
 SCENARIOS = {
     'core': ('CORE prediction', 'final_report_core.json'),
@@ -33,6 +35,75 @@ class Submission(BaseModel):
     source: Literal['mock', 'orchestrator']
     scenario: str | None = None
     request: AnalyzeRequest | None = None
+
+
+def _release_visualization(data_dir: Path, session: AnalysisSession) -> dict | None:
+    # Only a current-run census tied to the validated PyPI observation can provide
+    # calendar-month zeros. A partial inventory still has aggregate fallbacks.
+    package = session.package
+    if package is None:
+        return None
+    report = session.report
+    path = data_dir / 'analysis_runs' / report.analysis_run_id / 'metadata' / 'release_census.json'
+    with path.open('rb') as stream:
+        limit = 8 * 1024 * 1024
+        document = stream.read(limit + 1)
+    if len(document) > limit:
+        return None
+    census = CurrentReleaseCensus.model_validate_json(document)
+    observed = checked_timestamp(census.observed_at)
+    cutoff = report.cutoff_at
+    source = package.source
+    coverage = census.coverage
+    if (package.package_id != report.package_id or source.source != 'pypi_json'
+            or source.retrieved_at != observed or census.payload_sha256 != source.revision
+            or census.raw_record_id not in source.raw_record_ids
+            or census.cutoff_at != cutoff or observed > cutoff
+            or coverage.data_group != 'releases' or coverage.status != 'complete' or census.issues
+            or coverage.time_range is None or coverage.time_range.end_at != cutoff
+            or coverage.records_observed != len(census.releases)):
+        return None
+
+    releases = sorted(census.releases, key=lambda item: (item.uploaded_at, item.version))
+    if len({item.version for item in releases}) != len(releases) or any(
+        item.package_id != report.package_id or item.repo_id is not None
+        or not coverage.time_range.start_at < item.uploaded_at <= observed
+        or item.provenance.source != 'pypi_json' or item.provenance.source_url != source.source_url
+        or item.provenance.retrieved_at != observed or item.provenance.available_at != observed
+        or item.provenance.raw_record_ids != [census.raw_record_id]
+        for item in releases
+    ):
+        return None
+
+    monthly = Counter(item.uploaded_at[:7] for item in releases)
+    cutoff_month = cutoff[:7] + '-01T00:00:00.000Z'
+    months = []
+    for offset in range(-11, 1):
+        start = add_calendar_months(cutoff_month, offset)
+        end = add_calendar_months(start, 1)
+        month = start[:7]
+        month_known = coverage.time_range.start_at <= start <= observed
+        months.append({'month': month, 'count': monthly[month] if month_known else None,
+                       'partial_month': month_known and observed < end})
+
+    annual = Counter(item.uploaded_at[:4] for item in releases)
+    running_count = 0
+    cumulative = []
+    years = sorted(annual)
+    for index, year in enumerate(years):
+        running_count += annual[year]
+        if index >= max(0, len(years) - 24):
+            cumulative.append({'period': year, 'count': running_count})
+    if len(years) > 24:
+        cumulative[0]['period'] = '≤ ' + cumulative[0]['period']
+    return {
+        'status': 'available', 'cutoff_at': cutoff, 'observed_at': observed,
+        'coverage_status': coverage.status, 'source_scope': 'package',
+        'monthly_counts': months, 'cumulative_counts': cumulative,
+        'recent_releases': [{'version': item.version, 'uploaded_at': item.uploaded_at}
+                            for item in reversed(releases[-20:])],
+        'limitations': [value[:500] for value in census.limitations[:8]],
+    }
 
 
 class AnalysisJobs:
@@ -152,7 +223,6 @@ class AnalysisJobs:
             if session is not None:
                 payload['timings'] = {
                     'quick_collection_duration_ms': session.collection_duration_ms,
-                    'quick_total_duration_ms': round((perf_counter() - started) * 1000),
                 }
                 if session.package is not None:
                     payload['package'] = session.package.model_dump(mode='json', exclude={'description_truncated'})
@@ -170,6 +240,14 @@ class AnalysisJobs:
                             except ValueError:
                                 pass  # Keep a reviewed legacy source URL as supplied.
                         payload['repository_url'] = repository_url
+                try:
+                    data_dir = getattr(self.orchestrator, 'data_dir', None)
+                    if data_dir is not None:
+                        chart = _release_visualization(data_dir, session)
+                        if chart is not None:
+                            payload['visualization'] = {'release_activity': chart}
+                except (OSError, ValueError, OverflowError):
+                    pass  # Missing or invalid display artifacts must not fail Quick Analysis.
                 # Preview is optional and uses only the validated Quick Analysis session.
                 try:
                     _, gaps, _, audit = self.orchestrator.prepare_research(session)
@@ -184,6 +262,7 @@ class AnalysisJobs:
                     }
                 except Exception:
                     pass
+                payload['timings']['quick_total_duration_ms'] = round((perf_counter() - started) * 1000)
             with self.lock:
                 if session is not None:
                     self.sessions[job_id] = session

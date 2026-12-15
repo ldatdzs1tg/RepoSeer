@@ -18,6 +18,7 @@ from reposeer.clients.github import GitHubClient
 from reposeer.clients.pypi import PyPIClient
 from reposeer.collection.http.client import HTTPClient
 from reposeer.collectors.external.crawler.safety import URLPolicy
+from reposeer.demo.api import AnalysisJobs, Submission
 from reposeer.pipelines.collection import CollectionPipeline
 from reposeer.pipelines.external import ExternalPipeline
 from reposeer.pipelines.external_crawl import ExternalCrawlPipeline
@@ -221,6 +222,54 @@ def test_current_pypi_inventory_supplies_six_release_features_with_raw_lineage(a
     saved = json.loads((paths[0].metadata_dir / 'analysis_bundle.json').read_bytes())
     assert saved['core']['snapshot']['features']['releases_total'] == 2
     assert saved['core']['limitations'] == bundle.core.limitations
+
+
+def test_quick_visualization_uses_retained_inventory_and_preserves_report(acquisition, monkeypatch):
+    backend, calls, paths, options = acquisition
+    options['release_inventory'] = {
+        '1.0': [{'upload_time_iso_8601': '2024-01-01T00:00:00Z'},
+                {'upload_time_iso_8601': '2026-11-01T00:00:00Z'}],
+        '2.0': [{'upload_time_iso_8601': '2026-10-01T00:00:00Z'}],
+    }
+    app = ApplicationOrchestrator(backend, data_dir=backend.data_dir, clock=lambda: NOW)
+    session = app.analyze_quick('synthetic-demo')
+    monkeypatch.setattr(app, 'analyze_quick', lambda *_args, **_options: session)
+    before = session.report.model_dump(mode='json')
+    submission = Submission(source='orchestrator', request=AnalyzeRequest(identifier='synthetic-demo'))
+
+    def publish():
+        jobs = AnalysisJobs(app)
+        try:
+            job = jobs.submit(submission)
+            jobs.quick_executor.shutdown(wait=True)
+        finally:
+            jobs.close()
+        result = jobs.get(job['id'])
+        assert result['status'] == 'complete' and result['report'] == before
+        return result
+
+    chart = publish()['visualization']['release_activity']
+    assert chart['cutoff_at'] == before['cutoff_at'] and chart['observed_at'] == session.package.source.retrieved_at
+    assert len(chart['monthly_counts']) == 12
+    assert chart['monthly_counts'][-2:] == [
+        {'month': '2026-10', 'count': 1, 'partial_month': False},
+        {'month': '2026-11', 'count': 0, 'partial_month': True},
+    ]
+    assert chart['recent_releases'] == [
+        {'version': '2.0', 'uploaded_at': '2026-10-01T00:00:00.000Z'},
+        {'version': '1.0', 'uploaded_at': '2024-01-01T00:00:00.000Z'},
+    ]
+    assert chart['cumulative_counts'] == [{'period': '2024', 'count': 1}, {'period': '2026', 'count': 2}]
+
+    path = paths[0].metadata_dir / 'release_census.json'
+    census = json.loads(path.read_bytes())
+    path.write_text(json.dumps({**census, 'cutoff_at': '2025-12-01T00:00:00.000Z'}), encoding='utf-8')
+    assert 'visualization' not in publish()
+    path.write_text(json.dumps({**census, 'observed_at': '2026-12-01T00:00:00.000Z'}), encoding='utf-8')
+    assert 'visualization' not in publish()
+    path.write_text('{invalid', encoding='utf-8')
+    assert 'visualization' not in publish()
+    assert sum(call.url.host == 'pypi.org' for call in calls) == 1
 
 
 def test_quick_homepage_analysis_keeps_release_features_and_context_without_a_configured_model(acquisition):

@@ -48,6 +48,7 @@ let reportScenarioLabel = '';
 let evidenceFilter = 'all';
 let evidenceQuery = '';
 let busy = false;
+let apiConnected = false;
 let pollController;
 let timerInterval;
 let startTimeMs = 0;
@@ -69,67 +70,6 @@ const duration = (ms) => (typeof ms === 'number' ? (ms / 1000).toFixed(1) + 's' 
 const scrollBehavior = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
 
 
-// ============================================================================
-// Ambient Floating Particles (Luminous sparks in dark, soft blue bokeh in light)
-// ============================================================================
-function initParticles() {
-  const container = $('ambient-particles');
-  if (!container) return;
-  const countDots = 28;
-  for (let i = 0; i < countDots; i++) {
-    const dot = node('span', null, i % 3 === 0 ? 'ambient-dot alt' : 'ambient-dot');
-    const x = ((i * 37.3 + 11) % 96) + 2;
-    const y = ((i * 53.7 + 7) % 92) + 4;
-    const size = 2.5 + (i % 5) * 1.1;
-    const dur = 7 + (i % 7) * 1.8;
-    const delay = -((i * 1.9) % dur);
-    const dx = ((i % 2 === 0 ? 1 : -1) * (14 + (i % 4) * 9));
-    const dy = -(18 + (i % 5) * 10);
-    dot.style.setProperty('--x', `${x.toFixed(1)}%`);
-    dot.style.setProperty('--y', `${y.toFixed(1)}%`);
-    dot.style.setProperty('--size', `${size.toFixed(1)}px`);
-    dot.style.setProperty('--dur', `${dur.toFixed(1)}s`);
-    dot.style.setProperty('--delay', `${delay.toFixed(1)}s`);
-    dot.style.setProperty('--dx', `${dx}px`);
-    dot.style.setProperty('--dy', `${dy}px`);
-    container.append(dot);
-  }
-}
-initParticles();
-
-// ============================================================================
-// Spotlight Mouse Glow (Global Cursor Aura + Card Spotlight)
-// ============================================================================
-const cursorGlow = $('cursor-glow');
-const hideCursorGlow = () => cursorGlow?.classList.remove('visible');
-
-document.addEventListener('pointermove', (event) => {
-  if (cursorGlow && event.pointerType !== 'touch') {
-    cursorGlow.style.transform = `translate3d(${event.clientX}px, ${event.clientY}px, 0)`;
-    if (!cursorGlow.classList.contains('visible')) cursorGlow.classList.add('visible');
-  }
-  const card = event.target.closest('.spotlight-card');
-  if (!card) return;
-  const rect = card.getBoundingClientRect();
-  card.style.setProperty('--mx', `${event.clientX - rect.left}px`);
-  card.style.setProperty('--my', `${event.clientY - rect.top}px`);
-});
-
-// Native <select> / date pickers capture pointer events outside the DOM; fade aura cleanly while open.
-document.addEventListener('pointerdown', (event) => {
-  if (event.target.closest('select, input[type="datetime-local"]')) {
-    hideCursorGlow();
-  }
-});
-
-document.addEventListener('mouseout', (event) => {
-  if (!event.relatedTarget) hideCursorGlow();
-});
-window.addEventListener('blur', hideCursorGlow);
-
-// ============================================================================
-// Theme Management (OS Auto on first load, Sun <-> Moon slide switch)
-// ============================================================================
 function getEffectiveDark() {
   const attr = document.documentElement.getAttribute('data-theme');
   if (attr === 'dark') return true;
@@ -184,49 +124,11 @@ async function copyText(text, triggerEl = null) {
   }
 }
 
-function animateNumber(element, target, decimals = 0, prefix = '') {
-  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  if (reduced || typeof target !== 'number' || Number.isNaN(target)) {
-    element.textContent = `${prefix}${decimals ? target.toFixed(decimals) : count(target)}`;
-    return;
-  }
-  const duration = 680;
-  const start = performance.now();
-  const tick = (now) => {
-    const t = Math.min((now - start) / duration, 1);
-    const eased = 1 - Math.pow(1 - t, 3);
-    const val = target * eased;
-    element.textContent = `${prefix}${decimals ? val.toFixed(decimals) : count(Math.round(val))}`;
-    if (t < 1) requestAnimationFrame(tick);
-  };
-  requestAnimationFrame(tick);
-}
-
-// ============================================================================
-// Pipeline Stepper & API
-// ============================================================================
-const PIPE_ORDER = ['submit', 'queued', 'running', 'complete'];
-
-function setPipeline(step, message, state = '') {
+function showAnalysisProgress(message, state) {
   const bar = $('pipeline-bar');
-  bar.dataset.state = state || (step === 'complete' ? 'complete' : 'idle');
-  $('progress').className = `progress ${state}`.trim();
-  $('progress').textContent = message;
-
-  const nodes = bar.querySelectorAll('.pipe-node');
-  const idx = PIPE_ORDER.indexOf(step);
-  nodes.forEach((el, i) => {
-    el.classList.remove('done', 'active', 'error');
-    if (state === 'error') {
-      if (i < idx) el.classList.add('done');
-      else if (i === Math.max(idx, 0)) el.classList.add('error');
-    } else if (step === 'complete') {
-      if (state === 'success') el.classList.add('done');
-    } else if (idx >= 0) {
-      if (i < idx) el.classList.add('done');
-      else if (i === idx) el.classList.add('active');
-    }
-  });
+  bar.hidden = !message;
+  bar.dataset.state = state;
+  if ($('progress').textContent !== message) $('progress').textContent = message;
 }
 
 function startTimer() {
@@ -257,10 +159,10 @@ function analysisOutcome(job) {
   const { report, package: pkg, features } = job;
   if (job.source === 'mock') return { label: 'Demo', message: 'Synthetic example loaded.', tone: 'neutral' };
   if (report.result_status === 'predicted') {
-    return { label: 'Prediction', message: 'Analysis complete.', tone: 'success' };
+    return { label: 'Prediction available', message: 'A model estimate is available for this cutoff.', tone: 'success' };
   }
   if (['already_abandoned', 'scheduled_cessation'].includes(report.result_status)) {
-    return { label: 'Verified status', message: 'Verified maintenance status.', tone: 'success' };
+    return { label: 'Verified status', message: maintenanceHeadline() + '.', tone: 'success' };
   }
   const observed = Boolean(pkg || report.sources?.length || Object.keys(features || {}).length);
   if (report.result_status === 'failed') {
@@ -269,14 +171,13 @@ function analysisOutcome(job) {
       : { label: 'Failed', message: 'Analysis failed.', tone: 'error' };
   }
   if (observed && report.reason_code?.startsWith('model_')) {
-    return { label: 'Observed data', message: 'Package analysis available. Prediction unavailable.', tone: 'neutral' };
+    return { label: 'Observed data', message: 'Package observations are available. Prediction unavailable.', tone: 'neutral' };
   }
-  return { label: 'Partial report', message: 'Partial report available.', tone: 'warning' };
+  return { label: 'Partial report', message: 'Some observations or measurements could not be verified at the cutoff.', tone: 'warning' };
 }
 
 function showQuickOutcome(entry) {
-  const { message, tone } = analysisOutcome(entry.job);
-  setPipeline('complete', message, tone);
+  showAnalysisProgress('', 'idle');
   showWaitingTime(entry.waitingTime);
 }
 
@@ -314,7 +215,7 @@ const jobPath = (id) => '/api/analyses/' + encodeURIComponent(id);
 
 function lock(value) {
   busy = value;
-  $('analyze').disabled = value;
+  $('analyze').disabled = value || !apiConnected;
   const btnText = $('analyze').querySelector('.btn-text');
   if (btnText) btnText.textContent = value ? 'Analyzing…' : 'Analyze';
   document.querySelectorAll('.preset-chip, .launch-card').forEach((el) => { el.disabled = value; });
@@ -349,125 +250,367 @@ function displayDescription(value) {
     .replace(/\s+/g, ' ').trim();
 }
 
+const REPOSITORY_METRICS = [
+  ['commit_count_3m', 'Commits in the last 3 months'],
+  ['commit_count_6m', 'Commits in the last 6 months'],
+  ['commit_count_12m', 'Commits in the last 12 months'],
+  ['contributor_count_12m', 'Contributors in the last 12 months'],
+  ['issue_opened_count_12m', 'Issues opened'],
+  ['issue_closed_count_12m', 'Issues closed'],
+  ['pr_opened_count_12m', 'Pull requests opened'],
+  ['pr_merged_count_12m', 'Pull requests merged'],
+];
+
+const formatPercent = (value) => new Intl.NumberFormat('en', { style: 'percent', maximumFractionDigits: 1 }).format(value);
+const calendarMonth = (value, style = 'short') => new Intl.DateTimeFormat('en', {
+  timeZone: 'UTC', month: style, year: 'numeric',
+}).format(new Date(value + '-01T00:00:00Z'));
+const measured = (value) => Number.isInteger(value) && value >= 0;
+const releaseSeries = (job) => job.visualization?.release_activity?.status === 'available'
+  && job.visualization.release_activity.cutoff_at === report.cutoff_at ? job.visualization.release_activity : null;
+
+function metricCard(label, value, note) {
+  const card = node('article', null, 'panel metric-card');
+  card.append(node('h3', label), node('strong', value ?? '—', 'metric-value'), node('p', note, 'muted'));
+  return card;
+}
+
+function featureFacts(features, fields) {
+  const facts = node('div', null, 'overview-facts');
+  for (const [key, label, unit = ''] of fields) {
+    if (measured(features[key])) facts.append(row(label, count(features[key]) + unit));
+  }
+  return facts;
+}
+
+function openSection(id) {
+  const action = node('button', {
+    activity: 'View activity', maintenance: 'View maintenance', sources: 'View sources', insights: 'Open AI Insights',
+  }[id], 'text-button');
+  action.type = 'button';
+  action.addEventListener('click', () => selectTab($('tab-' + id), true));
+  return action;
+}
+
+function dashboardCard(title) {
+  const card = node('section', null, 'panel');
+  card.append(node('h3', title));
+  return card;
+}
+
 function renderOverview(job) {
   const overview = $('package-overview');
   const pkg = job.package;
-  const outcome = analysisOutcome(job);
-  overview.replaceChildren(node('h3', 'Package overview'));
-  const links = node('div', null, 'research-actions');
-  if (pkg?.source?.source_url) links.append(link(pkg.source.source_url, 'PyPI'));
-  if (job.repository_url) links.append(link(job.repository_url, 'Verified GitHub repository'));
-  if (links.childElementCount) overview.append(links);
-  const description = displayDescription(pkg?.description);
-  const summary = displayDescription(pkg?.summary);
-  const preview = summary || (description.length > 280 ? description.slice(0, 277).replace(/\s+\S*$/, '').trim() + '…' : description);
-  if (preview) overview.append(node('p', preview, 'package-description'));
-  if (description && description !== preview) {
-    const more = disclosure('Show more');
-    more.append(node('p', description, 'package-description'));
-    overview.append(more);
+  const features = job.features || {};
+  const aggregateCount = measured(features.releases_total);
+  const listedCount = !aggregateCount && measured(pkg?.release_count);
+  const latest = pkg?.source?.retrieved_at <= report.cutoff_at && pkg?.latest_upload_at <= report.cutoff_at
+    ? pkg.latest_upload_at : null;
+  const age = measured(features.days_since_latest_release) ? count(features.days_since_latest_release) + ' days' : null;
+  const metrics = node('div', null, 'metric-grid');
+  metrics.append(
+    metricCard('Observed version', pkg?.version, pkg?.source ? 'PyPI · ' + shortDate(pkg.source.retrieved_at) : 'Metadata unavailable'),
+    metricCard('Last release', age ?? (latest && shortDate(latest)), age ? 'Since latest observed release at cutoff'
+      : latest ? 'Latest retained PyPI upload' : 'Eligible release date unavailable'),
+    metricCard(listedCount ? 'Versions listed by PyPI' : 'Total observed releases',
+      aggregateCount ? count(features.releases_total) : listedCount ? count(pkg.release_count) : null,
+      aggregateCount ? 'Validated release inventory' : listedCount ? 'Observed project metadata' : 'Release inventory unavailable'),
+    metricCard('Releases in last 12 months', measured(features.release_count_12m) ? count(features.release_count_12m) : null,
+      measured(features.release_count_12m) ? 'Window ending at the analysis cutoff' : 'Eligible release coverage unavailable')
+  );
+  const grid = node('div', null, 'dashboard-grid dashboard-overview');
+  const activity = dashboardCard('Release activity');
+  activity.append(releaseChart(job, 'overview'), openSection('activity'));
+  const maintenance = dashboardCard('Maintenance outlook');
+  const risk = report.prediction?.risk_level;
+  if (report.result_status === 'predicted' && report.prediction) {
+    const value = node('div', null, 'prediction-value');
+    value.append(node('strong', formatPercent(report.prediction.probability)),
+      pill(human(risk) + ' risk', risk === 'high' ? 'danger' : risk === 'moderate' ? 'warning' : 'neutral'));
+    maintenance.append(value, node('p', 'Estimated maintenance cessation by ' + shortDate(report.horizon_end_at) + '.', 'muted'));
+  } else {
+    const official = report.official_status;
+    maintenance.append(node('strong', maintenanceHeadline(), 'result-label'),
+      node('p', official ? 'Effective ' + shortDate(official.effective_at)
+        : PREDICTION_REASONS[report.reason_code] || 'The available evidence does not support an estimate.', 'muted'));
   }
-  const facts = node('div', null, 'overview-facts');
-  const metrics = RELEASE_METRICS.slice(0, 3).filter(([key]) => Number.isFinite(job.features?.[key]));
-  for (const [key, label, unit] of metrics) facts.append(row(label, count(job.features[key]) + unit));
-  if (!metrics.some(([key]) => key === 'releases_total') && pkg?.release_count != null) {
-    facts.append(row('Versions listed by PyPI', count(pkg.release_count)));
-  }
-  if (facts.childElementCount) overview.append(facts);
-  if (report.result_status !== 'predicted' && outcome.label !== 'Verified status') {
-    const reason = PREDICTION_REASONS[report.reason_code];
-    if (reason) overview.append(node('p', reason, 'muted'));
-  }
+  if (!report.official_status) maintenance.append(pill('Official status unverified', 'neutral'));
+  maintenance.append(openSection('maintenance'));
+
+  const availability = dashboardCard('Data availability');
+  availability.append(...sourceStatusRows(job), openSection('sources'));
+  const insights = dashboardCard('AI Insights');
+  const summary = node('p', null, 'muted');
+  summary.id = 'overview-research-status';
+  insights.append(summary, openSection('insights'));
+  grid.append(activity, maintenance, availability, insights);
+  overview.replaceChildren(metrics, grid);
 }
 
-function renderActivity(features = {}) {
-  const activity = $('package-activity');
-  activity.replaceChildren(node('h3', 'Release activity'));
-  const measured = RELEASE_METRICS.filter(([key]) => Number.isFinite(features[key]));
-  if (!measured.length) {
-    activity.append(node('p', 'No validated release measurements are available for this cutoff.', 'muted'));
-    return;
+function sourceStatusRows(job) {
+  const metadata = Boolean(job.package || report.sources.some((source) => source.source === 'pypi_json'));
+  const github = report.sources.some((source) => source.source === 'github_rest');
+  const availability = report.coverage.find((item) => item.coverage_id === 'core-releases');
+  return [
+    row('PyPI metadata', metadata ? 'Observed' : 'Unavailable'),
+    row('Linked repository', report.mapping ? 'Verified mapping' : github ? 'GitHub observed · mapping unverified' : 'Unverified'),
+    row('Release measurements', coverageLabel(availability?.status)),
+  ];
+}
+
+function releaseChart(job, location) {
+  const series = releaseSeries(job);
+  if (series?.monthly_counts?.some((point) => measured(point.count))) return renderMonthlyChart(series, location);
+  const features = job.features || {};
+  const windows = RELEASE_METRICS.slice(3).map(([key, label]) => ({ label, value: features[key] }));
+  const [recent, six, year] = windows.map(({ value }) => value);
+  if ([recent, six, year].every(measured) && recent <= six && six <= year) {
+    return renderBars([
+      { label: 'Previous 6–12 months', value: year - six },
+      { label: 'Previous 3–6 months', value: six - recent },
+      { label: 'Last 0–3 months', value: recent },
+    ], 'Release counts in unequal periods ending at the cutoff.');
   }
-  const facts = node('div', null, 'overview-facts');
-  for (const [key, label, unit] of measured) facts.append(row(label, count(features[key]) + unit));
-  activity.append(facts);
-  const windows = measured.filter(([key]) => key.startsWith('release_count_'));
-  if (windows.length) {
-    const chart = node('div', null, 'release-chart');
-    const max = Math.max(1, ...windows.map(([key]) => features[key]));
-    for (const [key, label] of windows) {
-      const track = node('div', null, 'release-track');
-      const bar = document.createElement('meter');
-      bar.max = max;
-      bar.value = features[key];
-      bar.setAttribute('aria-label', label);
-      track.append(node('span', label), bar, node('span', count(features[key])));
-      chart.append(track);
+  if (windows.some(({ value }) => measured(value))) {
+    return renderBars(windows, 'Release counts in overlapping windows ending at the cutoff.');
+  }
+  return node('p', 'No eligible release activity is available for this cutoff.', 'empty-message');
+}
+
+function renderBars(values, description) {
+  const chart = node('figure', null, 'bar-chart');
+  const peak = Math.max(1, ...values.map(({ value }) => measured(value) ? value : 0));
+  for (const { label, value } of values) {
+    const item = node('div', null, 'bar-row');
+    const track = node('div', null, measured(value) ? 'bar-track' : 'bar-track unknown');
+    if (measured(value)) {
+      const bar = node('div', null, 'bar-fill');
+      bar.style.width = (value / peak) * 100 + '%';
+      track.append(bar);
     }
-    activity.append(chart, node('p', 'The windows overlap and end at the same analysis cutoff.', 'muted'));
+    track.setAttribute('aria-hidden', 'true');
+    item.append(node('span', label), track, node('strong', measured(value) ? count(value) : '—'));
+    chart.append(item);
   }
-  activity.append(node('p', 'Repository activity with unverified coverage is omitted.', 'muted'));
+  chart.append(node('figcaption', description));
+  return chart;
 }
 
-function renderDataQuality(preview) {
-  const section = $('data-quality');
-  const core = report.coverage.filter((item) => item.stage === 'core');
-  const complete = core.filter((item) => item.status === 'complete').length;
-  const coverage = core.length && complete === core.length ? 'Available'
-    : complete || core.some((item) => item.status === 'partial') ? 'Partial coverage' : 'Insufficient evidence';
-  const historyUnverified = report.result_status === 'mapping_history_unverified'
-    || report.coverage.some((item) => item.historical_validity === 'unverified');
-  const summary = node('div', null, 'quality-summary');
-  summary.append(pill('Quantitative data · ' + coverage),
-    pill(report.mapping ? 'Repository mapping available' : 'Repository mapping unavailable'));
-  if (historyUnverified) summary.append(pill('Historical validity unverified', 'warning'));
-  if (report.reason_code?.startsWith('model_')) summary.append(pill('Model unavailable', 'warning'));
-  section.replaceChildren(node('h3', 'Data quality'), summary);
+function chartAxes(title, description, maximum) {
+  const svg = svgEl('svg', { viewBox: '0 0 480 168', role: 'img', class: 'data-chart' });
+  svg.append(svgEl('title', {}, title), svgEl('desc', {}, description));
+  const peak = Math.max(1, maximum);
+  const step = Math.max(1, Math.ceil(peak / 4));
+  const limit = step * Math.ceil(peak / step);
+  const y = (value) => 132 - 112 * value / limit;
+  for (let tick = 0; tick <= limit; tick += step) {
+    svg.append(svgEl('line', { x1: 38, x2: 469, y1: y(tick), y2: y(tick), class: 'chart-grid' }),
+      svgEl('text', { x: 33, y: y(tick) + 4, 'text-anchor': 'end' }, count(tick)));
+  }
+  return { svg, y };
+}
 
-  const gaps = preview?.data_gaps || [];
-  const details = disclosure('Coverage and remaining gaps', 'quality-groups');
-  const groups = {
-    quantitative_coverage: 'Quantitative coverage',
-    historical: 'Historical evidence',
-    model_availability: 'Prediction availability',
-    maintenance_evidence: 'Maintenance evidence',
-    functional_context: 'Functional context',
-    migration_evidence: 'Migration evidence',
-  };
-  if (gaps.length) {
-    for (const [key, title] of Object.entries(groups)) {
-      const matches = gaps.filter((gap) => (
-        gap.gap_code === 'historical_proof_missing' ? key === 'historical' : gap.category === key
-      ));
-      if (!matches.length) continue;
-      const list = node('ul');
-      for (const gap of matches) {
-        const description = key === 'model_availability' && gap.gap_code === report.reason_code
-          ? 'See Prediction above for the reason.' : gap.description;
-        const item = node('li', description);
-        if (key !== 'model_availability' && key !== 'quantitative_coverage' && key !== 'historical') {
-          item.append(node('p', gap.actionable_with_available_evidence
-            ? 'Can be investigated using available evidence.'
-            : 'Requires additional evidence or independent verification.', 'muted'));
-        }
+function chartValues(labels, points) {
+  const details = disclosure('View chart values', 'chart-values');
+  const table = node('table');
+  const headings = node('tr');
+  for (const label of labels) {
+    const cell = node('th', label);
+    cell.scope = 'col';
+    headings.append(cell);
+  }
+  const head = node('thead');
+  head.append(headings);
+  const body = node('tbody');
+  for (const point of points) {
+    const entry = node('tr');
+    for (const value of point) entry.append(node('td', value));
+    body.append(entry);
+  }
+  table.append(head, body);
+  details.append(table);
+  return details;
+}
+
+function renderMonthlyChart(series, location) {
+  const entries = series.monthly_counts;
+  const chart = node('figure', null, 'chart-figure monthly-chart');
+  const summary = 'Versions by first retained upload, grouped by UTC calendar month.';
+  const { svg, y } = chartAxes('Monthly releases', summary, Math.max(...entries.map((point) => point.count ?? 0)));
+  const patternId = 'partial-month-' + location;
+  const defs = svgEl('defs');
+  const pattern = svgEl('pattern', { id: patternId, width: 6, height: 6, patternUnits: 'userSpaceOnUse' });
+  pattern.append(svgEl('rect', { width: 6, height: 6, class: 'partial-background' }),
+    svgEl('path', { d: 'M0 6 6 0M-1 1 1-1M5 7 7 5', class: 'partial-stripe' }));
+  defs.append(pattern);
+  svg.append(defs);
+  const span = 428 / entries.length;
+  entries.forEach((entry, index) => {
+    const x = 39 + (index + 0.5) * span;
+    const known = measured(entry.count);
+    const label = calendarMonth(entry.month) + ' · ' + (known ? count(entry.count) + ' releases' : 'Unavailable')
+      + (entry.partial_month ? ' · Partial month' : '');
+    const shape = known && entry.count > 0
+      ? svgEl('rect', { x: x - span * 0.29, y: y(entry.count), width: span * 0.58,
+        height: y(0) - y(entry.count), rx: 2, class: entry.partial_month ? '' : 'chart-bar',
+        fill: entry.partial_month ? 'url(#' + patternId + ')' : 'currentColor' })
+      : svgEl('line', { x1: x - 7, x2: x + 7, y1: 131, y2: 131,
+        class: known ? 'chart-zero' + (entry.partial_month ? ' chart-partial-zero' : '') : 'chart-unknown' });
+    shape.append(svgEl('title', {}, label));
+    svg.append(shape);
+    const [month, year] = calendarMonth(entry.month).split(' ');
+    svg.append(svgEl('text', { x, y: 149, 'text-anchor': 'middle' }, month));
+    if (index === 0 || entry.month.endsWith('-01')) {
+      svg.append(svgEl('text', { x, y: 163, 'text-anchor': 'middle' }, year));
+    }
+  });
+  const caption = node('figcaption', 'Monthly version counts · PyPI observed ' + shortDate(series.observed_at));
+  const legend = node('div', null, 'chart-legend');
+  legend.append(node('span', 'Observed', 'legend-observed'));
+  if (entries.some((entry) => entry.partial_month)) legend.append(node('span', 'Partial month', 'legend-partial'));
+  if (entries.some((entry) => !measured(entry.count))) legend.append(node('span', 'Unavailable', 'legend-unknown'));
+  chart.append(svg, legend, caption, chartValues(['Month (UTC)', 'Releases', 'Coverage'], entries.map((entry) => [
+    calendarMonth(entry.month, 'long'), measured(entry.count) ? count(entry.count) : '—',
+    entry.partial_month ? 'Partial month' : measured(entry.count) ? 'Observed month' : 'Unavailable',
+  ])));
+  return chart;
+}
+
+function renderCumulativeChart(series) {
+  const values = series.cumulative_counts || [];
+  if (!values.length) return node('p', 'No dated versions appear in the retained inventory.', 'empty-message');
+  const chart = node('figure', null, 'chart-figure');
+  const last = values.at(-1);
+  const { svg, y } = chartAxes('Observed release history', 'Cumulative observed version counts by year.', last.count);
+  const firstYear = Number(values[0].period.slice(-4));
+  const lastYear = Number(last.period.slice(-4));
+  const x = (value) => firstYear === lastYear ? 253 : 48 + 410 * (Number(value.period.slice(-4)) - firstYear) / (lastYear - firstYear);
+  const path = values.map((entry, index) => index === 0 ? 'M ' + x(entry) + ' ' + y(entry.count)
+    : 'H ' + x(entry) + ' V ' + y(entry.count)).join(' ');
+  svg.append(svgEl('path', { d: path, class: 'chart-line' }));
+  const labelEvery = Math.max(1, Math.ceil((lastYear - firstYear) / 5));
+  const labels = new Set([firstYear, lastYear]);
+  for (let year = firstYear + labelEvery; year < lastYear - labelEvery / 2; year += labelEvery) labels.add(year);
+  for (const year of labels) {
+    const label = year === firstYear ? values[0].period : String(year);
+    svg.append(svgEl('text', { x: x({ period: String(year) }), y: 151, 'text-anchor': 'middle' }, label));
+  }
+  for (const entry of values) {
+    const dot = svgEl('circle', { cx: x(entry), cy: y(entry.count), r: 3.5, class: 'chart-point' });
+    dot.append(svgEl('title', {}, entry.period + ' · ' + count(entry.count) + ' releases'));
+    svg.append(dot);
+  }
+  chart.append(svg, node('figcaption', 'Retained PyPI inventory observed ' + shortDate(series.observed_at) + '.'),
+    chartValues(['Period', 'Cumulative releases'], values.map((entry) => [entry.period, count(entry.count)])));
+  return chart;
+}
+
+function renderActivity(job) {
+  const target = $('package-activity');
+  const features = job.features || {};
+  const activity = dashboardCard('Release activity');
+  const facts = featureFacts(features, RELEASE_METRICS);
+  if (facts.childElementCount) activity.append(facts);
+  activity.append(releaseChart(job, 'activity'));
+  target.replaceChildren(activity);
+  const series = releaseSeries(job);
+  if (series) {
+    const history = dashboardCard('Observed release history');
+    history.append(renderCumulativeChart(series), ...(series.limitations || []).map((value) => node('p', value, 'muted')));
+    const timeline = dashboardCard('Recent observed versions');
+    const entries = series.recent_releases || [];
+    function releaseList(rows) {
+      const list = node('ol', null, 'release-timeline');
+      for (const entry of rows) {
+        const item = node('li');
+        const time = node('time', shortDate(entry.uploaded_at));
+        time.dateTime = entry.uploaded_at;
+        item.append(node('strong', entry.version), time);
         list.append(item);
       }
-      details.append(node('h4', title), list);
+      return list;
     }
+    timeline.append(node('p', 'First retained file upload per version.', 'muted'));
+    timeline.append(entries.length ? releaseList(entries.slice(0, 7)) : node('p', 'No dated versions retained.', 'empty-message'));
+    if (entries.length > 7) {
+      const more = disclosure('Show more versions');
+      more.append(releaseList(entries.slice(7)));
+      timeline.append(more);
+    }
+    const grid = node('div', null, 'dashboard-grid');
+    grid.append(history, timeline);
+    target.append(grid);
   } else {
-    const list = node('ul');
-    for (const item of report.coverage) {
-      list.append(node('li', human(item.coverage_id) + ' · ' + human(item.status)));
-    }
-    for (const message of report.limitations) list.append(node('li', message));
-    if (list.childElementCount) details.append(list);
+    activity.append(node('p', 'A dated release inventory eligible at this cutoff is unavailable.', 'muted'));
   }
-  if (details.childElementCount > 1) section.append(details);
+
+  const repository = dashboardCard('Repository activity');
+  if (!REPOSITORY_METRICS.some(([key]) => measured(features[key]))) {
+    repository.append(node('strong', 'Repository activity measurements unavailable'),
+      node('p', 'GitHub observations may exist without enough coverage or historical verification for these measurements.', 'muted'));
+  } else {
+    repository.append(node('p', 'These measurements describe the linked repository.', 'muted'));
+    if (measured(features.contributor_count_12m)) {
+      repository.append(row('Contributors in the last 12 months', count(features.contributor_count_12m)));
+    }
+    for (const [fields, summary] of [
+      [REPOSITORY_METRICS.slice(0, 3), 'Commit counts in overlapping windows.'],
+      [REPOSITORY_METRICS.slice(4, 6), 'Issue events in the last 12 months.'],
+      [REPOSITORY_METRICS.slice(6, 8), 'Pull request events in the last 12 months.'],
+    ]) {
+      const values = fields.map(([key, label]) => ({ label, value: features[key] }));
+      if (values.some(({ value }) => measured(value))) repository.append(renderBars(values, summary));
+    }
+  }
+  target.append(repository);
+}
+
+const coverageLabel = (status) => ({
+  complete: 'Available', partial: 'Partial', unavailable: 'Unavailable', not_requested: 'Not requested',
+})[status] || 'Unknown';
+
+function renderDataQuality(job) {
+  const section = $('data-quality');
+  section.replaceChildren(node('h3', 'Data sources and availability'), ...sourceStatusRows(job));
+  const columns = ['Measurement', 'Availability', 'History', 'Observed records', 'Limitation'];
+  const table = node('table', null, 'coverage-matrix');
+  const head = node('thead');
+  const header = node('tr');
+  for (const label of columns) {
+    const cell = node('th', label);
+    cell.scope = 'col';
+    header.append(cell);
+  }
+  head.append(header);
+  const body = node('tbody');
+  for (const [key, label] of [['releases', 'Release history'], ['commits', 'Commits'], ['contributors', 'Contributors'],
+    ['issues', 'Issues'], ['pull_requests', 'Pull requests']]) {
+    const item = report.coverage.find((coverage) => coverage.coverage_id === 'core-' + key);
+    const reason = ({
+      historical_unavailable: 'Historical coverage unavailable', not_collected: 'Source not collected',
+      parse_error: 'Some source records could not be read',
+    })[item?.missing_reason] || (item?.missing_reason ? human(item.missing_reason) : '—');
+    const history = item?.historical_validity === 'verified' ? 'Verified'
+      : item?.historical_validity === 'unverified' ? 'Unverified' : '—';
+    const rowEl = node('tr');
+    const title = node('th', label);
+    title.scope = 'row';
+    rowEl.append(title);
+    [coverageLabel(item?.status), history, measured(item?.records_observed) ? count(item.records_observed) : '—', reason]
+      .forEach((value, index) => {
+        const cell = node('td', value);
+        cell.dataset.label = columns[index + 1];
+        rowEl.append(cell);
+      });
+    body.append(rowEl);
+  }
+  table.append(head, body);
+  section.append(node('h4', 'Measurement coverage'), table);
 }
 
 function readiness(decision) {
-  if (decision?.should_run) return 'Ready to analyze';
-  if (decision?.reason_code === 'no_relevant_evidence') return 'Insufficient relevant evidence';
+  if (decision?.should_run) return 'Ready to explore';
+  if (decision?.reason_code === 'no_relevant_evidence') return 'Not enough relevant evidence';
   if (decision?.reason_code === 'no_usable_text') return 'No usable source text';
   return 'Readiness unavailable';
 }
@@ -483,17 +626,18 @@ function renderResearchPreview(preview, running) {
   for (const [kind, name] of Object.entries(SPECIALISTS)) {
     const decision = preview.routing.find((item) => item.agent_kind === kind);
     const panel = node('article', null, 'research-specialist');
-    const status = running && decision?.should_run ? 'Selected for analysis' : readiness(decision);
+    const status = preview.provider_configured === false ? 'AI analysis unavailable'
+      : running && decision?.should_run ? 'Selected for analysis' : readiness(decision);
     panel.append(node('h4', name), pill(status, decision?.should_run ? 'accent' : 'neutral'));
     panels.append(panel);
   }
-  container.append(node('p', preview.eligible_specialist_count + ' of ' + Object.keys(SPECIALISTS).length + ' specialists ready'), panels);
+  container.append(panels);
 }
 
 function specialistStatus(specialist, routing, execution) {
   const error = execution?.error_code || specialist.error_code;
   const status = execution?.status || specialist.status;
-  if (routing?.should_run === false || ['no_usable_text', 'insufficient_evidence'].includes(error)) {
+  if (routing?.should_run === false || (!routing && ['no_usable_text', 'insufficient_evidence'].includes(error))) {
     return 'Skipped — insufficient evidence';
   }
   if (['missing_llm_provider', 'agent_provider_unavailable', 'provider_auth_failed',
@@ -508,7 +652,7 @@ function specialistStatus(specialist, routing, execution) {
 function renderCitation(finding, receipt, source) {
   const scopes = { package: 'Package-level source', repository: 'Repository-level source', external: 'External context' };
   const temporalStates = {
-    after_cutoff: 'Observed after analysis cutoff',
+    after_cutoff: 'Observed after the cutoff · current context only',
     unknown_availability: 'Historical availability unknown',
     as_of_not_independently_verified: 'Historical availability not independently verified',
   };
@@ -524,6 +668,7 @@ function renderCitation(finding, receipt, source) {
     source?.native_record_type && human(source.native_record_type),
     scopes[source?.context_scope],
     source?.retrieved_at && 'Observed ' + date(source.retrieved_at),
+    receipt.available_at && 'Available ' + date(receipt.available_at),
     temporalStates[receipt.temporal_state] || (receipt.temporal_state && 'Historical verification status unavailable'),
   ].filter(Boolean);
   if (context.length) finding.append(node('p', context.join(' · '), 'muted'));
@@ -555,20 +700,33 @@ function renderResearch(research, timings) {
   const routes = research.routing || [];
   const execution = research.execution || [];
   const specialists = research.specialists || [];
+  const usefulGaps = new Set();
+  const suggestedChecks = new Map();
   const summary = node('div', null, 'overview-facts');
   summary.append(
-    row('Specialists selected', count(routes.length ? routes.filter((item) => item.should_run).length : null)),
-    row('Specialists completed', count((execution.length ? execution : specialists).filter((item) => item.status === 'complete').length)),
-    row('Specialists skipped', count(routes.length ? routes.filter((item) => !item.should_run).length
+    row('Topics selected', count(routes.length ? routes.filter((item) => item.should_run).length : null)),
+    row('Topics completed', count((execution.length ? execution : specialists).filter((item) => item.status === 'complete').length)),
+    row('Topics skipped', count(routes.length ? routes.filter((item) => !item.should_run).length
       : specialists.filter((item) => item.error_code === 'no_usable_text').length)),
-    row('Provider calls', count(research.provider_calls)),
-    row('Analysis time', duration(timings?.research_total_duration_ms)),
+    row('AI requests', count(research.provider_calls)),
+    row('Research execution time', duration(timings?.research_total_duration_ms)),
   );
   if (timings?.research_queue_duration_ms != null) {
     summary.append(row('Queue time', duration(timings.research_queue_duration_ms)));
   }
   const diagnostics = disclosure('Execution details');
   diagnostics.append(summary);
+  for (const call of research.provider_diagnostics || []) {
+    const detail = disclosure(human(call.operation) + ' · ' + (call.success ? 'Completed' : 'Failed'));
+    for (const [label, value] of [
+      ['Duration', duration(call.duration_ms)], ['Response status', call.response_status],
+      ['Incomplete reason', call.incomplete_reason], ['Reasoning tokens', call.reasoning_tokens],
+      ['Output tokens', call.output_tokens], ['Error code', call.error_code], ['Parse status', call.parse_failure],
+    ]) {
+      if (value != null) detail.append(row(label, value));
+    }
+    diagnostics.append(detail);
+  }
 
   const panels = node('div', null, 'research-panels');
   for (const specialist of specialists) {
@@ -583,8 +741,21 @@ function renderResearch(research, timings) {
     if (specialist.request_id) diagnostic.append(row('Request ID', specialist.request_id));
     if (run?.error_code || specialist.error_code) diagnostic.append(row('Error code', run?.error_code || specialist.error_code));
     diagnostics.append(diagnostic);
-    if (route?.should_run === false || !['complete', 'partial'].includes(run?.status || specialist.status)) continue;
-    panel.append(node('h4', name), pill(status));
+    const completed = route?.should_run !== false && ['complete', 'partial'].includes(run?.status || specialist.status);
+    panel.append(node('h4', name), pill(status, completed || route?.should_run === false ? 'neutral' : 'warning'));
+    if (!completed) {
+      if (kind === 'alternatives_migration' && route?.should_run === false) {
+        panel.append(node('p', 'No verified alternatives available. The collected evidence does not establish a suitable alternative or migration path.', 'muted'));
+      }
+      panels.append(panel);
+      continue;
+    }
+    for (const gap of specialist.information_gaps || []) {
+      if (gap.missing_information) usefulGaps.add(gap.missing_information);
+    }
+    for (const suggestion of specialist.enrichment_suggestions || []) {
+      if (suggestion.objective) suggestedChecks.set(suggestion.objective, suggestion.rationale);
+    }
     for (const insight of specialist.insights || []) {
       const receipts = (research.grounding || []).filter((item) => item.insight_id === insight.insight_id
         && item.agent_kind === kind && item.request_id === specialist.request_id
@@ -592,20 +763,46 @@ function renderResearch(research, timings) {
       if (!receipts.length) continue;
       const finding = node('div', null, 'research-finding');
       finding.append(node('p', insight.statement), node('p', insight.limitation, 'muted'));
-      const evidence = disclosure('View evidence');
+      const qualifiers = new Set();
+      const evidence = disclosure('View supporting evidence');
       const sources = research.sources || [];
       for (const receipt of receipts) {
         const source = sources.find((item) => item.source_id === receipt.source_ref && item.agent_kind === kind)
           || sources.find((item) => item.source_id === receipt.source_ref && !item.agent_kind);
-        renderCitation(evidence, receipt, source);
+        if (source?.context_scope === 'repository') qualifiers.add('Repository-level evidence.');
+        if (receipt.temporal_state === 'after_cutoff') qualifiers.add('Observed after the cutoff. Current context only.');
+        if (['as_of_not_independently_verified', 'unknown_availability'].includes(receipt.temporal_state)) {
+          qualifiers.add('Historical availability has not been verified.');
+        }
+        const block = node('div', null, 'research-receipt');
+        renderCitation(block, receipt, source);
+        evidence.append(block);
       }
+      if (qualifiers.size) finding.append(node('p', [...qualifiers].join(' '), 'finding-qualifier'));
       finding.append(evidence);
       panel.append(finding);
     }
-    if (panel.childElementCount === 2) panel.append(node('p', 'No verified findings were returned.', 'muted'));
+    if (panel.childElementCount === 2) panel.append(node('p', kind === 'alternatives_migration'
+      ? 'No verified alternatives available. The collected evidence does not establish a suitable alternative or migration path.'
+      : 'This topic finished without a verified finding.', 'muted'));
     panels.append(panel);
   }
-  if (panels.childElementCount) container.append(panels);
+  if (panels.childElementCount && !['failed', 'unavailable'].includes(research.overall_status)) container.append(panels);
+  for (const [title, entries] of [
+    ['What remains uncertain', [...usefulGaps].map((value) => [value, null])],
+    ['Further investigation', [...suggestedChecks]],
+  ]) {
+    if (!entries.length) continue;
+    const detail = disclosure(title);
+    const list = node('ul');
+    for (const [label, reason] of entries) {
+      const item = node('li', label);
+      if (reason) item.append(node('p', reason, 'muted'));
+      list.append(item);
+    }
+    detail.append(list);
+    container.append(detail);
+  }
   container.append(diagnostics);
   if (research.limitations?.length) {
     const limitations = disclosure('Research limitations');
@@ -633,13 +830,13 @@ function researchMessage(entry) {
   if (state.phase === 'complete' && state.result) {
     const result = state.result;
     if (result.routing?.length && result.routing.every((item) => !item.should_run)) {
-      return 'No specialist had enough relevant evidence to run.';
+      return 'No topic had enough relevant evidence to run.';
     }
     return {
-      complete: 'Analysis complete',
-      partial: 'Analysis completed with limitations',
+      complete: result.grounding?.length ? 'Grounded findings available.' : 'Analysis finished without verified findings.',
+      partial: 'Some topics could not be completed. Available findings appear below.',
       unavailable: 'Analysis unavailable',
-      failed: 'AI Insights could not finish. Run a new Quick Analysis to start a separate AI Insights job.',
+      failed: 'AI Insights could not be generated. The package report remains available. See execution details or run a new Quick Analysis for a separate session.',
     }[result.overall_status] || 'Analysis returned a result.';
   }
   if (state.message) return state.message;
@@ -658,23 +855,24 @@ function researchMessage(entry) {
 }
 
 function renderResearchWorkspace(entry) {
-  const section = $('research-section');
-  section.hidden = entry.job.source !== 'orchestrator';
-  if (section.hidden) return;
+  const supported = entry.job.source === 'orchestrator' && Array.isArray(entry.job.research_preview?.routing);
   const state = entry.research;
   const preview = entry.job.research_preview;
   const active = ['submitting', 'queued', 'running', 'reconnecting'].includes(state.phase);
   const displayedResult = state.phase === 'complete' && state.result;
   $('research-preview').hidden = Boolean(displayedResult);
-  if (!displayedResult) renderResearchPreview(preview, active);
+  if (!displayedResult && supported) renderResearchPreview(preview, active);
+  else if (!supported) $('research-preview').replaceChildren();
 
   const button = $('research-start');
-  button.hidden = ['complete', 'failed', 'expired'].includes(state.phase);
-  button.disabled = active || preview?.eligible_specialist_count === 0 || preview?.provider_configured === false;
+  button.hidden = !supported || ['complete', 'failed', 'expired'].includes(state.phase);
+  button.disabled = !apiConnected || active || !preview?.eligible_specialist_count || preview?.provider_configured === false;
   button.textContent = state.phase === 'interrupted' ? 'Reconnect to analysis'
     : state.phase === 'submit_interrupted' ? 'Submit analysis again' : 'Generate insights';
   $('research-new').hidden = !['failed', 'expired'].includes(state.phase);
-  const message = researchMessage(entry);
+  const message = supported ? researchMessage(entry) : 'AI analysis is unavailable for this report.';
+  const overviewStatus = $('overview-research-status');
+  if (overviewStatus) overviewStatus.textContent = message || 'Explore maintenance, functionality and alternatives using the collected evidence.';
   const progress = $('research-progress');
   if (progress.textContent !== message) progress.textContent = message;
 
@@ -773,18 +971,18 @@ $('research-new').addEventListener('click', () => {
 });
 
 async function submit(body) {
-  if (busy) return;
+  if (busy || !apiConnected) return;
   lock(true);
   stopResearchPolling();
   activeEntry = null;
   renderHistory();
   closeJsonDrawer();
-  $('report').hidden = true;
+  setWorkspace(false);
   startTimer();
-  setPipeline('submit', 'Submitting Quick Analysis…', 'busy');
+  const target = body.request?.identifier || 'synthetic example';
+  showAnalysisProgress('Submitting analysis for ' + target + '…', 'busy');
   const controller = new AbortController();
   pollController = controller;
-  let lastStep = 'submit';
   try {
     let job = await api('/api/analyses', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -792,9 +990,8 @@ async function submit(body) {
     });
     const id = job.id;
     while (JOB_PENDING.includes(job.status)) {
-      lastStep = job.status;
-      setPipeline(job.status, job.status === 'queued' ? 'Queued · Waiting for Quick Analysis.'
-        : 'Analyzing available package data…', 'busy');
+      showAnalysisProgress(job.status === 'queued' ? 'Queued · ' + target
+        : 'Analyzing ' + target + ' · Collecting and processing available evidence.', 'busy');
       await waitForPoll(controller.signal);
       if (controller.signal.aborted) return;
       job = await api(jobPath(id), { signal: controller.signal });
@@ -823,10 +1020,10 @@ async function submit(body) {
       github_package_selection_required: 'Enter the PyPI package for this GitHub repository.',
       cutoff_cannot_be_in_the_future: 'The cutoff must be at or before the current UTC time.',
     };
-    setPipeline(lastStep, messages[error.message] || 'Could not follow Quick Analysis. Check that the local API is reachable.', 'error');
+    showAnalysisProgress(messages[error.message] || 'Could not follow the analysis. Check that the local API is reachable.', 'error');
     if (error.message === 'github_package_selection_required' || error.message === 'github_mapping_unresolved') {
-      $('advanced-options').open = true;
-      $('package').focus();
+      showMappingHint();
+      if (!$('mapping-field').hidden) $('package').focus();
     }
   } finally {
     stopTimer();
@@ -844,7 +1041,8 @@ function activateEntry(entry) {
   reportScenarioLabel = reportSource === 'mock' ? entry.tag : '';
   evidenceFilter = 'all';
   evidenceQuery = '';
-  selectTab(tabs[0]);
+  setWorkspace(true);
+  selectTab(entry.tabId ? $(entry.tabId) : tabs[0]);
   render();
   if (!busy) showQuickOutcome(entry);
   renderHistory();
@@ -852,42 +1050,34 @@ function activateEntry(entry) {
 }
 
 function renderHistory() {
-  const section = $('history-section');
   const list = $('history-list');
   $('history-count').textContent = sessionHistory.length;
-  section.hidden = !sessionHistory.length;
+  $('history-empty').hidden = Boolean(sessionHistory.length);
+  $('history-count').hidden = !sessionHistory.length;
   list.replaceChildren();
 
   for (const item of sessionHistory) {
     const btn = node('button', null, item === activeEntry ? 'history-item active' : 'history-item');
     btn.type = 'button';
     if (item === activeEntry) btn.setAttribute('aria-current', 'true');
-    const meta = node('div', null, 'history-item-meta');
-    const pkgName = item.job.report.package_id.replace(/^pypi:/, '');
-    const primaryTitle = item.job.source === 'mock' ? item.tag : pkgName;
-    const subTitle = item.job.source === 'mock' ? pkgName + ' · ' + item.time : item.time;
-    meta.append(
-      node('span', primaryTitle, 'history-item-pkg'),
-      node('span', subTitle, 'history-item-sub')
+    const pkg = item.job.report.package_id.replace(/^pypi:/, '');
+    const version = item.job.package?.version;
+    const outcome = analysisOutcome(item.job);
+    btn.append(
+      node('strong', item.job.source === 'mock' ? item.tag : pkg),
+      node('span', version ? 'Version ' + version : null, 'history-version'),
+      node('span', outcome.label + ' · ' + item.time, 'history-item-sub')
     );
-
-    let badgeText = analysisOutcome(item.job).label;
-    let badgeKind = '';
-    if (item.job.report.result_status === 'predicted') {
-      badgeText = `${(item.job.report.prediction.probability * 100).toFixed(0)}%`;
-      badgeKind = item.job.report.prediction.risk_level || '';
-    } else if (item.job.report.result_status === 'already_abandoned') {
-      badgeText = 'Ceased';
-      badgeKind = 'high';
-    } else if (item.job.report.result_status === 'scheduled_cessation') {
-      badgeText = 'Sched.';
-      badgeKind = 'moderate';
-    }
-    btn.append(meta, node('span', badgeText, `history-badge ${badgeKind}`.trim()));
     btn.addEventListener('click', () => {
       activateEntry(item);
+      if (!busy && item.job.source === 'orchestrator') {
+        $('identifier').value = pkg;
+        showMappingHint();
+      }
+      if (window.matchMedia('(max-width: 900px)').matches) toggleNavigation(false);
       $('report').scrollIntoView({ behavior: scrollBehavior(), block: 'start' });
-      $('history-list').querySelector('[aria-current="true"]')?.focus({ preventScroll: true });
+      if ($('navigation-toggle').offsetParent) $('navigation-toggle').focus({ preventScroll: true });
+      else $('history-list').querySelector('[aria-current="true"]')?.focus({ preventScroll: true });
     });
     list.append(btn);
   }
@@ -898,9 +1088,11 @@ function renderHistory() {
 // ============================================================================
 $('analysis-form').addEventListener('submit', (event) => {
   event.preventDefault();
-  const identifier = $('identifier').value.trim();
-  if (!identifier) {
-    $('identifier').setCustomValidity('Enter a PyPI package or GitHub repository URL.');
+  const entered = $('identifier').value.trim();
+  const project = /^https?:\/\/pypi\.org\/project\/([\w.-]+)\/?$/i.exec(entered);
+  const identifier = project ? project[1] : entered;
+  if (!identifier || (identifier.includes('/') && !isRepositoryIdentifier(identifier))) {
+    $('identifier').setCustomValidity('Enter a PyPI package name, PyPI project URL, or GitHub repository.');
     $('identifier').reportValidity();
     return;
   }
@@ -915,14 +1107,23 @@ $('analysis-form').addEventListener('submit', (event) => {
     package_name: null,
     cutoff_at: null,
   };
-  if ($('package').value.trim()) request.package_name = $('package').value.trim();
+  if (isRepositoryIdentifier(identifier)) request.package_name = $('package').value.trim();
   if ($('cutoff').value) request.cutoff_at = new Date(`${$('cutoff').value}Z`).toISOString();
   submit({ source: 'orchestrator', request });
 });
 
+function isRepositoryIdentifier(value) {
+  const match = /^(https:\/\/github\.com\/)?([a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]+)(\/)?$/i.exec(value);
+  if (!match || (match[3] && !match[1])) return false;
+  const repository = match[2].split('/')[1].toLowerCase();
+  return repository !== '.' && repository !== '..' && !repository.endsWith('.git');
+}
+
 function showMappingHint() {
   $('identifier').setCustomValidity('');
-  $('mapping-hint').hidden = !/^https?:\/\/github\.com\//i.test($('identifier').value.trim());
+  const github = isRepositoryIdentifier($('identifier').value.trim());
+  $('mapping-field').hidden = !github;
+  $('package').required = github;
 }
 
 $('identifier').addEventListener('input', showMappingHint);
@@ -937,8 +1138,6 @@ document.addEventListener('keydown', (event) => {
     event.preventDefault();
     $('identifier').focus();
     $('identifier').select();
-  } else if (event.key === 'Escape' && !$('json-drawer').hidden) {
-    closeJsonDrawer();
   }
 });
 
@@ -955,15 +1154,45 @@ document.addEventListener('click', (event) => {
     document.querySelectorAll('#scenario-pills .preset-chip').forEach((b) => {
       b.classList.toggle('active', b.dataset.scenario === sc);
     });
-    submit({ source: 'mock', scenario: sc }, sc);
+    submit({ source: 'mock', scenario: sc });
   }
 });
 
-$('sidebar-report-link')?.addEventListener('click', (e) => {
-  e.preventDefault();
-  if (report && !$('report').hidden) {
-    $('report').scrollIntoView({ behavior: scrollBehavior() });
-  }
+function toggleNavigation(open) {
+  $('sidebar').classList.toggle('is-open', open);
+  $('navigation-toggle').setAttribute('aria-expanded', open);
+  $('navigation-toggle').setAttribute('aria-label', open ? 'Close analysis history' : 'Open analysis history');
+}
+
+$('navigation-toggle').addEventListener('click', () => {
+  toggleNavigation($('navigation-toggle').getAttribute('aria-expanded') !== 'true');
+});
+
+function setWorkspace(showReport) {
+  $('report').hidden = !showReport;
+  $('discover').hidden = showReport;
+  $('capabilities').hidden = showReport;
+  $('example-packages').hidden = showReport;
+  document.body.classList.toggle('has-report', showReport);
+}
+
+document.querySelectorAll('[data-explore]').forEach((trigger) => {
+  trigger.addEventListener('click', (event) => {
+    event.preventDefault();
+    toggleNavigation(false);
+    if (!busy) {
+      stopResearchPolling();
+      closeJsonDrawer();
+      activeEntry = null;
+      report = null;
+      renderHistory();
+      setWorkspace(false);
+      showAnalysisProgress('', 'idle');
+      $('analysis-form').reset();
+      showMappingHint();
+    }
+    $('identifier').focus();
+  });
 });
 
 window.addEventListener('pagehide', () => {
@@ -985,94 +1214,58 @@ window.addEventListener('pageshow', (event) => {
 // Report Rendering
 // ============================================================================
 function render() {
-  $('report').hidden = false;
-  $('nav-report-status').hidden = false;
-  $('sidebar-json-btn').disabled = false;
-  $('breadcrumb-current').textContent = report.package_id;
-
   const job = activeEntry.job;
-  const version = job.package?.version;
-  $('report-package').textContent = report.package_id.replace(/^pypi:/, '') + (version ? ' ' + version : '');
-  const scenarioBadge = $('report-scenario-badge');
-  if (reportScenarioLabel) {
-    scenarioBadge.textContent = reportScenarioLabel;
-    scenarioBadge.hidden = false;
-  } else {
-    scenarioBadge.hidden = true;
-  }
-  $('report-context').textContent = reportSource === 'mock' ? 'Demo report' : 'Quick Analysis';
-  $('report-subtitle').textContent = analysisOutcome(job).message;
+  const pkg = job.package;
+  const name = report.package_id.replace(/^pypi:/, '');
+  $('report-package').textContent = name;
+  const version = $('report-version');
+  version.hidden = !pkg?.version;
+  version.textContent = 'Observed version ' + (pkg?.version || '');
+  const demo = $('report-scenario-badge');
+  demo.hidden = !reportScenarioLabel;
+  demo.textContent = reportScenarioLabel;
   $('synthetic-notice').hidden = !(reportSource === 'mock' || report.package_id === 'pypi:synthetic-demo');
+  const historical = report.purpose !== 'current_inference' || Boolean(pkg?.source?.retrieved_at > report.cutoff_at);
+  $('report-context').textContent = historical
+    ? 'Historical cutoff ' + date(report.cutoff_at) + (pkg?.version ? ' · Version shown as observed ' + shortDate(pkg.source?.retrieved_at) : '')
+    : 'Analysis cutoff ' + date(report.cutoff_at);
 
+  const description = $('report-description');
+  description.replaceChildren();
+  const body = displayDescription(pkg?.description);
+  const preview = displayDescription(pkg?.summary) || (body.length > 230 ? body.slice(0, 226).replace(/\s+\S*$/, '').trim() + '…' : body);
+  if (preview) description.append(node('p', preview));
+  if (body && body !== preview) {
+    const more = disclosure('Full package description', 'description-more');
+    more.append(node('p', body));
+    description.append(more);
+  }
+
+  const links = $('report-links');
+  links.replaceChildren();
+  for (const [url, label] of [[pkg?.source?.source_url, 'PyPI'], [report.mapping && job.repository_url, 'Verified GitHub repository']]) {
+    const anchor = link(url, label);
+    if (anchor.tagName === 'A') {
+      anchor.className = 'secondary';
+      links.append(anchor);
+    }
+  }
+  const status = analysisOutcome(job);
+  $('report-subtitle').replaceChildren(pill(status.label, status.tone), node('span', status.message));
   renderOverview(job);
-  renderActivity(job.features || {});
+  renderActivity(job);
   renderOutcome();
   renderMaintenance();
+  renderObservedIndicators(job.features || {});
   $('impact-card').hidden = !report.dependency_impact;
   if (report.dependency_impact) renderImpact();
-  renderDataQuality(activeEntry.job.research_preview);
+  renderDataQuality(job);
   renderResearchWorkspace(activeEntry);
   renderDetails();
 }
 
-function buildRadialGauge(probability, riskLevel) {
-  const clamped = Math.min(Math.max(probability, 0), 1);
-  const pct = clamped * 100;
-  const wrap = node('div', null, 'gauge-wrap');
-  const svg = svgEl('svg', { class: 'risk-gauge-svg', viewBox: '0 0 220 132', role: 'img', 'aria-label': `${pct.toFixed(1)}% estimated 12-month cessation probability` });
-
-  const defs = svgEl('defs');
-  const addGrad = (id, c1, c2) => {
-    const g = svgEl('linearGradient', { id, x1: '0%', y1: '0%', x2: '100%', y2: '0%' });
-    g.append(svgEl('stop', { offset: '0%', 'stop-color': c1 }), svgEl('stop', { offset: '100%', 'stop-color': c2 }));
-    defs.append(g);
-  };
-  addGrad('gauge-low', '#34d399', '#059669');
-  addGrad('gauge-mod', '#fbbf24', '#ea580c');
-  addGrad('gauge-high', '#fb7185', '#dc2626');
-  svg.append(defs);
-
-  // Semi-circle arc from (24, 112) to (196, 112), radius 86
-  const r = 86;
-  const arcLen = Math.PI * r;
-  const d = 'M 24 112 A 86 86 0 0 1 196 112';
-
-  svg.append(svgEl('path', { d, class: 'gauge-track' }));
-
-  const levelClass = ['low', 'moderate', 'high'].includes(riskLevel) ? riskLevel : (pct < 35 ? 'low' : pct < 70 ? 'moderate' : 'high');
-  const arc = svgEl('path', {
-    d,
-    class: `gauge-arc ${levelClass}`,
-    'stroke-dasharray': arcLen.toFixed(2),
-    'stroke-dashoffset': arcLen.toFixed(2),
-  });
-  svg.append(arc);
-
-  // Tick labels 0% and 100%
-  svg.append(
-    svgEl('text', { x: 18, y: 129, class: 'gauge-sub-text', 'text-anchor': 'start' }, '0%'),
-    svgEl('text', { x: 110, y: 15, class: 'gauge-sub-text', 'text-anchor': 'middle' }, '50%'),
-    svgEl('text', { x: 202, y: 129, class: 'gauge-sub-text', 'text-anchor': 'end' }, '100%')
-  );
-
-  const valText = svgEl('text', { x: 105, y: 94, class: 'gauge-value-text', 'text-anchor': 'middle' }, '0.0');
-  const unitText = svgEl('text', { x: 154, y: 88, class: 'gauge-unit-text', 'text-anchor': 'start' }, '%');
-  const subText = svgEl('text', { x: 110, y: 114, class: 'gauge-sub-text', 'text-anchor': 'middle' }, 'CESSATION PROB.');
-  svg.append(valText, unitText, subText);
-
-  wrap.append(svg);
-
-  // Animate arc & counter on next frame
-  requestAnimationFrame(() => {
-    const offset = arcLen * (1 - clamped);
-    arc.style.strokeDashoffset = offset.toFixed(2);
-    animateNumber(valText, pct, 1);
-  });
-
-  return wrap;
-}
-
 const PREDICTION_REASONS = {
+  model_not_configured: 'An approved prediction model has not been configured.',
   model_load_failed: 'The registered model could not be loaded for this analysis.',
   model_release_gates_not_met: 'The registered model has not been approved for scoring.',
   model_policy_unavailable: 'The registered model lacks an approved analysis policy.',
@@ -1097,78 +1290,74 @@ const PREDICTION_REASONS = {
   collection_or_core_analysis_failed: 'Package observations could not be prepared for prediction.',
 };
 
+function maintenanceHeadline() {
+  if (report.result_status === 'already_abandoned') return 'Official cessation confirmed';
+  if (report.result_status === 'scheduled_cessation') return 'Official cessation scheduled';
+  if (report.result_status === 'predicted') return 'Prediction available';
+  return 'Prediction unavailable';
+}
+
 function renderOutcome() {
   const card = $('outcome');
-  card.replaceChildren(node('span', '12-MONTH MAINTENANCE PREDICTION', 'card-label'));
+  card.replaceChildren(node('h3', '12-month maintenance outlook'));
   if (report.result_status !== 'predicted') {
-    const official = ['already_abandoned', 'scheduled_cessation'].includes(report.result_status);
-    const reason = official ? 'An official cessation record takes precedence over a model estimate.'
+    const official = Boolean(report.official_status);
+    const reason = official ? 'An official status record takes precedence over a model estimate.'
       : PREDICTION_REASONS[report.reason_code] || 'The available analysis did not support a model estimate.';
-    card.append(node('h3', 'Prediction unavailable'), node('p', reason, 'muted'));
+    card.append(node('strong', 'Prediction unavailable', 'result-label'), node('p', reason, 'muted'));
     return;
   }
-
   const { probability, risk_level: risk } = report.prediction;
-  const tone = risk === 'low' ? 'good' : risk === 'high' ? 'danger' : 'warning';
-  const center = node('div', null, 'outcome-center');
-  center.append(pill(human(risk) + ' risk', tone),
-    node('p', 'Estimated maintenance cessation probability by ' + shortDate(report.horizon_end_at) + '.'));
-  if (report.enhanced_status === 'fallback' && report.mode_used === 'CORE') {
-    center.append(node('p', 'The experimental mode was unavailable. This estimate uses standard analysis.', 'muted'));
-  }
-  card.append(buildRadialGauge(probability, risk), center);
+  const pct = probability * 100;
+  const value = node('div', null, 'prediction-value');
+  value.append(node('strong', formatPercent(probability)), pill(human(risk) + ' risk',
+    risk === 'high' ? 'danger' : risk === 'moderate' ? 'warning' : 'neutral'));
+  const gauge = node('div', null, 'probability-scale');
+  const scale = node('meter');
+  scale.max = 100;
+  scale.value = pct;
+  scale.setAttribute('aria-label', 'Estimated probability of maintenance cessation');
+  const units = node('div', null, 'axis-labels');
+  units.append(node('span', '0%'), node('span', '100%'));
+  gauge.append(scale, units);
+  card.append(value, node('p', 'Estimated probability of maintenance cessation by ' + shortDate(report.horizon_end_at) + '.'),
+    gauge, node('p', 'This estimate depends on the model population and evidence available at the cutoff.', 'muted'));
+  if (report.enhanced_status === 'fallback') card.append(node('p', 'This estimate uses standard analysis.', 'muted'));
 }
 
 function renderMaintenance() {
   const card = $('maintenance-status');
-  card.replaceChildren(node('span', 'MAINTENANCE STATUS', 'card-label'));
-  if (!['already_abandoned', 'scheduled_cessation'].includes(report.result_status)) {
-    card.append(node('h3', 'Official status unverified'),
-      node('p', 'No verified official maintenance statement was available at the cutoff.', 'muted'));
+  card.replaceChildren(node('h3', 'Verified official status'));
+  const official = report.official_status;
+  if (!official) {
+    card.append(pill('Unverified', 'neutral'),
+      node('p', 'No independently verified official maintenance status is available at the cutoff.', 'muted'));
     return;
   }
-  const isAbandoned = report.result_status === 'already_abandoned';
-  const emblem = node('div', null, `status-emblem ${isAbandoned ? 'danger' : 'warning'}`);
-  const icon = svgEl('svg', { width: 22, height: 22, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
-  if (isAbandoned) {
-    icon.append(svgEl('circle', { cx: 12, cy: 12, r: 10 }), svgEl('line', { x1: 15, y1: 9, x2: 9, y2: 15 }), svgEl('line', { x1: 9, y1: 9, x2: 15, y2: 15 }));
-  } else {
-    icon.append(svgEl('circle', { cx: 12, cy: 12, r: 10 }), svgEl('polyline', { points: '12 6 12 12 16 14' }));
+  card.append(pill(maintenanceHeadline(), report.result_status === 'scheduled_cessation' ? 'warning' : 'danger'),
+    row('Effective date', date(official.effective_at)), row('Announcement date', date(official.announced_at)));
+  const evidenceIds = new Set(official.evidence_ids);
+  const evidence = disclosure('View official evidence');
+  for (const item of report.evidence.filter((item) => evidenceIds.has(item.evidence_id))) {
+    evidence.append(node('p', item.claim));
+    for (const citation of item.citations) {
+      const source = report.sources.find((candidate) => candidate.source_id === citation.source_id);
+      evidence.append(node('blockquote', citation.quote));
+      if (source) evidence.append(link(source.source_url, 'Official source'));
+    }
   }
-  emblem.append(icon);
+  evidence.append(row('Verified', date(official.verified_at)), row('Verifier', official.verifier),
+    row('Ledger revision', official.ledger_revision));
+  card.append(evidence);
+}
 
-  card.append(
-    emblem,
-    node('h3', isAbandoned ? 'Known cessation' : 'Scheduled cessation'),
-    pill(human(report.official_status.event_type), isAbandoned ? 'danger' : 'warning')
-  );
-
-  if (report.result_status === 'scheduled_cessation') {
-    const box = node('div', null, 'horizon-timeline');
-    const cutoffMs = new Date(report.cutoff_at).getTime();
-    const effMs = new Date(report.official_status.effective_at).getTime();
-    const endMs = new Date(report.horizon_end_at).getTime();
-    const ratio = endMs > cutoffMs ? Math.min(Math.max((effMs - cutoffMs) / (endMs - cutoffMs), 0.08), 1) : 0.5;
-    box.append(node('strong', report.within_horizon ? 'Within the 12-month horizon' : 'Outside the 12-month horizon'));
-    const bar = node('div', null, 'horizon-bar');
-    const fill = node('div', null, 'horizon-bar-fill');
-    fill.style.width = `${(ratio * 100).toFixed(0)}%`;
-    bar.append(fill);
-    const labels = node('div', null, 'horizon-labels');
-    labels.append(node('span', `Cutoff ${shortDate(report.cutoff_at)}`), node('span', `Effective ${shortDate(report.official_status.effective_at)}`));
-    box.append(bar, labels);
-    card.append(box);
-  } else {
-    card.append(node('p', `Effective ${date(report.official_status.effective_at)}`));
-  }
-  const evidenceIds = new Set(report.official_status.evidence_ids);
-  const sourceIds = new Set(report.evidence.filter((item) => evidenceIds.has(item.evidence_id))
-    .flatMap((item) => item.citations.map((citation) => citation.source_id)));
-  const citations = node('div', null, 'research-actions');
-  for (const source of report.sources) {
-    if (sourceIds.has(source.source_id)) citations.append(link(source.source_url, 'Official evidence'));
-  }
-  if (citations.childElementCount) card.append(citations);
+function renderObservedIndicators(features) {
+  const card = $('observed-indicators');
+  const measurements = [...RELEASE_METRICS.slice(0, 3), RELEASE_METRICS[5], ...REPOSITORY_METRICS];
+  card.replaceChildren(node('h3', 'Observed indicators'));
+  const facts = featureFacts(features, measurements);
+  card.append(facts.childElementCount ? facts
+    : node('p', 'No eligible measurements are available for this cutoff.', 'muted'));
 }
 
 function renderMetadata(parent) {
@@ -1205,88 +1394,25 @@ function renderMetadata(parent) {
   parent.append(card);
 }
 
-function buildOrbitSvg(direct, transitive) {
-  const svg = svgEl('svg', { class: 'orbit-svg', viewBox: '0 0 96 96', 'aria-hidden': 'true' });
-  svg.append(
-    svgEl('circle', { cx: 48, cy: 48, r: 40, class: 'orbit-ring outer' }),
-    svgEl('circle', { cx: 48, cy: 48, r: 24, class: 'orbit-ring inner' }),
-    svgEl('circle', { cx: 48, cy: 48, r: 10, fill: 'var(--primary)', opacity: 0.2 }),
-    svgEl('circle', { cx: 48, cy: 48, r: 5.5, fill: 'var(--primary)' })
-  );
-  const directNodes = Math.min(Math.max(direct || 0, 0), 6);
-  for (let i = 0; i < directNodes; i++) {
-    const a = (i / directNodes) * Math.PI * 2 - Math.PI / 4;
-    svg.append(svgEl('circle', { cx: (48 + 24 * Math.cos(a)).toFixed(1), cy: (48 + 24 * Math.sin(a)).toFixed(1), r: 3.5, fill: 'var(--primary)' }));
-  }
-  const extraTrans = Math.min(Math.max((transitive || 0) - (direct || 0), 0), 8);
-  for (let i = 0; i < extraTrans; i++) {
-    const a = (i / extraTrans) * Math.PI * 2 + 0.3;
-    svg.append(svgEl('circle', { cx: (48 + 40 * Math.cos(a)).toFixed(1), cy: (48 + 40 * Math.sin(a)).toFixed(1), r: 3, fill: 'var(--accent)' }));
-  }
-  return svg;
-}
-
 function renderImpact() {
   const card = $('impact-card');
   const impact = report.dependency_impact;
-  card.replaceChildren(node('span', 'DEPENDENCY IMPACT', 'card-label'));
-
-  if (!impact || impact.impact_status === 'unavailable') {
-    const emblem = node('div', null, 'status-emblem neutral');
-    const icon = svgEl('svg', { width: 20, height: 20, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 2 });
-    icon.append(svgEl('circle', { cx: 18, cy: 5, r: 3 }), svgEl('circle', { cx: 6, cy: 12, r: 3 }), svgEl('circle', { cx: 18, cy: 19, r: 3 }), svgEl('line', { x1: 8.59, y1: 13.51, x2: 15.42, y2: 17.49 }), svgEl('line', { x1: 15.41, y1: 6.51, x2: 8.59, y2: 10.49 }));
-    emblem.append(icon);
-    card.append(
-      emblem,
-      pill(impact ? 'Unavailable' : 'Not requested', 'neutral'),
-      node('p', impact?.missing_reason ? human(impact.missing_reason) : 'Enable dependency impact to request a separate ecosystem assessment.')
-    );
-  } else {
-    const visualRow = node('div', null, 'impact-visual-row');
-    visualRow.append(buildOrbitSvg(impact.direct_dependents, impact.transitive_dependents));
-
-    const numbers = node('div', null, 'impact-numbers');
-    const prefix = impact.counts_are_lower_bounds ? '≥ ' : '';
-    for (const [label, value] of [['Direct', impact.direct_dependents], ['Transitive', impact.transitive_dependents]]) {
-      const tile = node('div', null, 'impact-tile');
-      const valEl = node('strong', `${prefix}${count(value)}`);
-      tile.append(node('span', label), valEl);
-      numbers.append(tile);
-      if (typeof value === 'number') animateNumber(valEl, value, 0, prefix);
-    }
-    visualRow.append(numbers);
-    card.append(visualRow);
-
-    if (impact.corpus_package_count && typeof impact.transitive_dependents === 'number') {
-      const wrap = node('div', null, 'corpus-bar-wrap');
-      const share = ((impact.transitive_dependents / impact.corpus_package_count) * 100).toFixed(1);
-      const head = node('div', null, 'corpus-bar-head');
-      head.append(node('span', `${count(impact.corpus_package_count)} pkgs in ${impact.corpus_id}`), node('strong', `${share}% corpus`));
-      const track = node('div', null, 'corpus-bar-track');
-      const dW = Math.min(((impact.direct_dependents || 0) / impact.corpus_package_count) * 100, 100);
-      const tW = Math.min((Math.max((impact.transitive_dependents || 0) - (impact.direct_dependents || 0), 0) / impact.corpus_package_count) * 100, 100 - dW);
-      const dBar = node('div', null, 'corpus-bar-direct'); dBar.style.width = `${dW}%`;
-      const tBar = node('div', null, 'corpus-bar-trans'); tBar.style.width = `${tW}%`;
-      track.append(dBar, tBar);
-      wrap.append(head, track);
-      card.append(wrap);
-    }
-
-    card.append(
-      node('p', `${human(impact.graph_kind)} · As of ${shortDate(impact.graph_as_of)}`),
-      node('p', `Sources: ${impact.source_ids.join(', ')}`)
-    );
-    if (impact.missing_reason) card.append(node('p', human(impact.missing_reason), 'detail-note'));
+  card.replaceChildren(node('h3', 'Dependency impact'));
+  if (impact.impact_status === 'unavailable') {
+    card.append(node('p', impact.missing_reason ? human(impact.missing_reason) : 'Dependency measurements are unavailable.', 'muted'));
+    return;
   }
-
-  card.append(node('div', null, 'card-divider'), node('p', 'Impact is independent of cessation probability. Counts describe this corpus, not the entire ecosystem.'));
+  const prefix = impact.counts_are_lower_bounds ? '≥ ' : '';
+  const grid = node('div', null, 'overview-facts');
+  for (const [label, value] of [['Direct dependents', impact.direct_dependents], ['Transitive dependents', impact.transitive_dependents]]) {
+    grid.append(row(label, value == null ? 'Unavailable' : prefix + count(value)));
+  }
+  card.append(grid, node('p', 'Observed in the ' + impact.corpus_id + ' corpus as of ' + shortDate(impact.graph_as_of) + '.', 'muted'));
 }
 
-// ============================================================================
-// Tabs & Details
-// ============================================================================
 const tabs = [...document.querySelectorAll('[role=tab]')];
 function selectTab(tab, focus = false) {
+  if (activeEntry) activeEntry.tabId = tab.id;
   for (const item of tabs) {
     const selected = item === tab;
     item.setAttribute('aria-selected', selected);
@@ -1326,7 +1452,9 @@ function renderDetails() {
   ]) {
     const group = disclosure(label);
     const content = node('div', null, 'panel details');
-    renderSection(content);
+    group.addEventListener('toggle', () => {
+      if (group.open && !content.childElementCount) renderSection(content);
+    });
     group.append(content);
     detail.append(group);
   }
@@ -1369,6 +1497,7 @@ function renderEvidence(parent) {
     const searchInput = node('input', null, 'evidence-search');
     searchInput.type = 'search';
     searchInput.placeholder = 'Filter claims or quotes…';
+    searchInput.setAttribute('aria-label', 'Filter evidence claims or quotes');
     searchInput.value = evidenceQuery;
     searchInput.addEventListener('input', (e) => {
       evidenceQuery = e.target.value;
@@ -1466,7 +1595,6 @@ function renderCoverage(parent) {
   const total = report.coverage.length;
   const complete = report.coverage.filter((c) => c.status === 'complete').length;
   const partial = report.coverage.filter((c) => c.status === 'partial').length;
-  const other = total - complete - partial;
 
   const summary = node('div', null, 'coverage-summary');
   const kpis = node('div', null, 'coverage-kpis');
@@ -1475,11 +1603,7 @@ function renderCoverage(parent) {
     pill(`${partial} Partial`, partial ? 'warning' : 'neutral'),
     pill(`${total} Stages checked`, 'neutral')
   );
-  const segBar = node('div', null, 'coverage-seg-bar');
-  if (complete) { const s = node('div', null, 'seg-complete'); s.style.width = `${(complete / total) * 100}%`; segBar.append(s); }
-  if (partial) { const s = node('div', null, 'seg-partial'); s.style.width = `${(partial / total) * 100}%`; segBar.append(s); }
-  if (other) { const s = node('div', null, 'seg-other'); s.style.width = `${(other / total) * 100}%`; segBar.append(s); }
-  summary.append(kpis, segBar);
+  summary.append(kpis);
   parent.append(summary);
 
   const wrap = node('div', null, 'table-scroll');
@@ -1678,20 +1802,16 @@ function openJsonDrawer() {
   const viewer = $('json-viewer');
   viewer.replaceChildren();
   renderHighlightedJson(viewer, report);
-  $('drawer-subtitle').textContent = `${report.package_id} · ${report.analysis_run_id}`;
-  $('json-drawer-backdrop').hidden = false;
-  $('json-drawer').hidden = false;
+  $('drawer-subtitle').textContent = report.package_id + ' · ' + report.analysis_run_id;
+  $('json-drawer').showModal();
 }
 
 function closeJsonDrawer() {
-  $('json-drawer-backdrop').hidden = true;
-  $('json-drawer').hidden = true;
+  if ($('json-drawer').open) $('json-drawer').close();
 }
 
-$('inspect-json')?.addEventListener('click', openJsonDrawer);
-$('sidebar-json-btn')?.addEventListener('click', openJsonDrawer);
-$('drawer-close')?.addEventListener('click', closeJsonDrawer);
-$('json-drawer-backdrop')?.addEventListener('click', closeJsonDrawer);
+$('inspect-json').addEventListener('click', openJsonDrawer);
+$('drawer-close').addEventListener('click', closeJsonDrawer);
 $('drawer-copy')?.addEventListener('click', (e) => {
   if (report) copyText(JSON.stringify(report, null, 2), e.currentTarget);
 });
@@ -1721,6 +1841,11 @@ async function connect() {
     const health = await api('/api/health');
     $('connection').textContent = 'API connected';
     $('connection').className = 'connection online';
+    apiConnected = true;
+    lock(busy);
+    if (activeEntry) renderResearchWorkspace(activeEntry);
+    $('reconnect-api').hidden = true;
+    if ($('pipeline-bar').dataset.state === 'offline') showAnalysisProgress('', 'idle');
     const { scenarios } = await api('/api/scenarios');
     const pills = $('scenario-pills');
     pills.replaceChildren();
@@ -1744,8 +1869,12 @@ async function connect() {
   } catch {
     $('connection').textContent = 'API offline';
     $('connection').className = 'connection offline';
+    apiConnected = false;
+    lock(busy);
+    $('reconnect-api').hidden = false;
     $('demo-bar').hidden = true;
-    if (!busy && !activeEntry) setPipeline('submit', 'Start the local API to analyze a package or load demo examples.', 'error');
+    if (!busy && !activeEntry) showAnalysisProgress('Cannot connect to the RepoSeer API. Check that the local backend is running.', 'offline');
   }
 }
+$('reconnect-api').addEventListener('click', connect);
 connect();
