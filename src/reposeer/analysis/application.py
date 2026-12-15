@@ -471,7 +471,7 @@ class ApplicationOrchestrator:
         research_evidence = ()
         official_check_status = 'unknown'
 
-        def check_official(context, bundle, *, evaluate=True):
+        def check_official(context, bundle, *, evaluate=True, final=True):
             nonlocal official_check_status
             try:
                 official = self._official(bundle, target.package_id, context['cutoff_at'])
@@ -482,7 +482,7 @@ class ApplicationOrchestrator:
             if known is not None:
                 official_check_status = 'verified_notice'
             elif self.official_status_provider is not None or official.statuses:
-                official_check_status = 'no_matching_notice' if evaluate else 'unknown'
+                official_check_status = 'no_matching_notice' if evaluate and final else 'unknown'
             else:
                 official_check_status = 'not_configured'
             return known
@@ -524,7 +524,9 @@ class ApplicationOrchestrator:
         try:
             _, requested_repository = parse_identifier(request.identifier)
             # URL input still needs the package/repository binding checked upstream.
-            known = check_official(base, target.bundle, evaluate=requested_repository is None or mapping is not None)
+            known = check_official(
+                base, target.bundle, evaluate=requested_repository is None or mapping is not None, final=False,
+            )
         except Exception:
             return finish(self._no_score(base, 'official_status_check_failed', status='failed'), None)
         if known is not None:

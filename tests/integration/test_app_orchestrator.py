@@ -82,6 +82,20 @@ class Ledger:
         return self.context if self.calls >= self.publish_at_call else OfficialContext()
 
 
+def test_official_lookup_is_unknown_when_collection_fails_before_the_final_check(bundle, monkeypatch):
+    ledger = Ledger(OfficialContext())
+    runtime = service(bundle, official_status_provider=ledger)
+
+    def fail(*_args):
+        raise AnalysisInputError('collection_stage_failed')
+
+    monkeypatch.setattr(runtime.backend, 'collect', fail)
+    session = runtime.analyze_quick('synthetic-demo')
+    assert ledger.calls == 1
+    assert session.report.reason_code == 'collection_stage_failed'
+    assert session.official_check_status == 'unknown'
+
+
 def test_core_input_and_model_are_immutable_and_reports_have_independent_run_ids(bundle, tmp_path):
     original, model = bundle.model_dump_json(), MODEL.read_bytes()
     runtime = service(bundle, reports_dir=tmp_path)

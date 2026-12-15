@@ -1,6 +1,7 @@
 """Local JSON API. Frontend assets and filesystem paths are never served here."""
 
 import json
+import logging
 import socket
 import threading
 import time
@@ -10,16 +11,30 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from time import perf_counter
 from typing import Literal
+from urllib.parse import quote
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from reposeer.analysis.application import ApplicationOrchestrator
 from reposeer.analysis.application_inputs import AnalysisInputError, AnalysisSession, AnalyzeRequest
-from reposeer.analysis.collection_backend import CollectionAnalysisBackend
+from reposeer.analysis.collection_backend import CollectionAnalysisBackend, observation_source
+from reposeer.analysis.research_evidence import SENSITIVE_TEXT
 from reposeer.collectors.package.release_census import CurrentReleaseCensus
 from reposeer.contracts.analysis import validate_final_report
 from reposeer.contracts.identity import add_calendar_months, canonical_github_url, checked_timestamp
+from reposeer.contracts.models import NormalizationRequest
+from reposeer.processing.normalize.github import GitHubActivityNormalizer
+from reposeer.schemas.github.activity_entities import (
+    GitHubCommit,
+    GitHubIssue,
+    GitHubPullRequest,
+    GitHubRelease,
+)
+from reposeer.storage.paths import StoragePaths
+from reposeer.storage.raw.jsonl import JsonlStorage
+
+logger = logging.getLogger(__name__)
 
 SCENARIOS = {
     'core': ('CORE prediction', 'final_report_core.json'),
@@ -123,6 +138,138 @@ def _release_visualization(data_dir: Path, session: AnalysisSession) -> dict | N
         chart['versions_listed'] = package.release_count
         chart['versions_without_usable_dates'] = package.release_count - len(releases)
     return chart
+
+
+def _repository_visualization(data_dir: Path, session: AnalysisSession) -> dict | None:
+    report = session.report
+    mapping = report.mapping
+    cutoff = report.cutoff_at
+    if mapping is None or mapping.available_at > cutoff:
+        return None
+    if str(UUID(report.analysis_run_id)) != report.analysis_run_id:
+        return None
+
+    paths = StoragePaths(data_dir / 'analysis_runs' / report.analysis_run_id)
+    manifests = list((paths.metadata_dir / 'collection_runs').glob('integration_*.json'))
+    if len(manifests) != 1:
+        return None
+    manifest = json.loads(manifests[0].read_bytes())
+    targets = [entry for entry in manifest['targets'] if entry['package_id'] == report.package_id]
+    if len(targets) != 1 or manifest['mode'] != 'live':
+        return None
+    target = targets[0]
+    if target['mapping_status'] != 'verified_current' or target['repo_id'] != mapping.repo_id:
+        return None
+    activity_run = target.get('activity_run_id')
+    if (not activity_run or str(UUID(activity_run)) != activity_run
+            or activity_run not in manifest['child_run_ids'].get('github_activity', [])):
+        return None
+    repository_url = canonical_github_url(target['repo_full_name'])
+    slug = repository_url.removeprefix('https://github.com/')
+    endpoint = 'https://api.github.com/repos/' + slug
+    provenance = {source.source_id: source for source in report.sources if source.source == 'github_rest'}
+    store = JsonlStorage()
+    repository = next((raw for raw in store.read_contract_records(paths.raw_dir / 'github/repositories.jsonl')
+                       if raw.raw_record_id == target['repository_raw_record_id']), None)
+    if (repository is None or repository.repo_id != mapping.repo_id or repository.source_url.casefold() != endpoint
+            or repository.source_record_type != 'github_repository' or repository.retrieved_at > cutoff
+            or 'source:' + repository.raw_record_id not in mapping.source_ids
+            or observation_source(repository) != provenance.get('source:' + repository.raw_record_id)):
+        return None
+
+    activity_groups = {entry['group']: entry for entry in target['activity_group_statuses']}
+    groups, commits, recent = {}, Counter(), []
+    observed_at = repository.retrieved_at
+    for group, suffix in [('commits', 'commits'), ('issues', 'issues'), ('pull_requests', 'pulls'),
+                          ('contributors', 'contributors'), ('releases', 'releases')]:
+        path = paths.raw_dir / 'github' / f'{group}.jsonl'
+        coverage = activity_groups.get(group)
+        groups[group] = {'count': None, 'collection_status': 'not_collected'}
+        if coverage is None:
+            continue
+        if coverage['repo_id'] != mapping.repo_id or coverage['repo_full_name'].casefold() != slug:
+            return None
+        metadata = groups[group]
+        metadata.update(collection_status=coverage['status'], pagination_complete=coverage['pagination_complete'])
+        if coverage.get('missing_reason'):
+            metadata['missing_reason'] = coverage['missing_reason']
+        rows = store.read_contract_records(path)
+        if any(
+            raw.run_id != activity_run or raw.repo_id != mapping.repo_id or raw.package_id not in (None, report.package_id)
+            or raw.source != 'github_rest' or raw.source_record_type != 'repository_activity'
+            or raw.source_url.casefold() != f'{endpoint}/{suffix}'
+            or observation_source(raw) != provenance.get('source:' + raw.raw_record_id)
+            for raw in rows
+        ):
+            return None
+        # GitHub event dates alone do not establish availability at an earlier analysis date.
+        if any(raw.retrieved_at > cutoff or (raw.available_at is not None and raw.available_at > cutoff) for raw in rows):
+            return None
+        if not rows:
+            if (coverage['status'] == 'complete' and coverage['pagination_complete']
+                    and coverage['records_stored'] == coverage['records_rejected'] == coverage['error_count'] == 0
+                    and checked_timestamp(manifest['finished_at']) <= cutoff):
+                metadata['count'] = 0
+            continue
+
+        request = NormalizationRequest(
+            schema_version='0.1.0', record_type='normalization_request', request_id=str(uuid4()),
+            run_id=activity_run, records=list({raw.raw_record_id: raw for raw in rows}.values()),
+        )
+        normalized = GitHubActivityNormalizer().normalize_with_entities(request)
+        native = {raw.raw_record_id: raw for raw in rows}
+        distinct = {}
+        for observation in sorted(normalized.internal_entities, key=lambda item: (item.retrieved_at, item.raw_record_id)):
+            raw = native[observation.raw_record_id]
+            if raw.source_record_id is not None and (raw.event_at is None or raw.event_at <= raw.retrieved_at):
+                distinct[raw.source_record_id] = (observation.entity, raw)
+        metadata['count'] = len(distinct) if distinct else None
+        if len(normalized.internal_entities) != len(request.records) or coverage['records_stored'] != len(request.records):
+            metadata['records_incomplete'] = True
+        observed_at = max(observed_at, *(raw.retrieved_at for raw in rows))
+        states = Counter()
+        for entity, raw in distinct.values():
+            if isinstance(entity, GitHubCommit):
+                stamp, title = entity.committed_at, (entity.message or '').partition('\n')[0]
+                url = f'{repository_url}/commit/{entity.commit_sha}'
+                if stamp:
+                    commits[stamp[:7]] += 1
+            elif isinstance(entity, GitHubIssue):
+                stamp, title = entity.created_at, entity.title
+                url = f'{repository_url}/issues/{entity.issue_number}'
+                states[entity.state_at_retrieval] += 1
+            elif isinstance(entity, GitHubPullRequest):
+                stamp, title = entity.created_at, entity.title
+                url = f'{repository_url}/pull/{entity.pr_number}'
+                state = ('merged' if entity.is_merged else 'open' if entity.state_at_retrieval == 'open'
+                         else 'closed' if entity.is_merged is False or 'merged_at' in raw.payload else 'unknown')
+                states[state] += 1
+            elif isinstance(entity, GitHubRelease) and not entity.is_draft:
+                stamp, title = entity.published_at, entity.name or entity.tag_name
+                if SENSITIVE_TEXT.search(entity.tag_name):
+                    continue
+                url = f'{repository_url}/releases/tag/{quote(entity.tag_name, safe="")}'
+            else:
+                continue
+            if stamp:
+                label = ' '.join(title.split())[:120] if not SENSITIVE_TEXT.search(title) else ''
+                recent.append({'group': group, 'at': stamp, 'title': label, 'url': url})
+        if states:
+            metadata['states'] = dict(states)
+    if not any(item['count'] is not None for item in groups.values()):
+        return None
+    current_month = cutoff[:7] + '-01T00:00:00.000Z'
+    months = [add_calendar_months(current_month, offset)[:7] for offset in range(-11, 1)]
+    return {
+        'status': 'available', 'measurement_basis': 'collected_repository_records', 'scope': 'repository',
+        'repository_id': mapping.repo_id, 'observed_at': observed_at, 'cutoff_at': cutoff, 'groups': groups,
+        'monthly_commits': [{'month': month, 'count': commits.get(month)} for month in months] if any(month in commits for month in months) else [],
+        'recent_activity': sorted(recent, key=lambda item: (item['at'], item['url']), reverse=True)[:8],
+        'limitations': [
+            'The collection may cover only part of the repository history.',
+            'Repository activity may include components other than this Python package.',
+        ],
+    }
 
 
 class AnalysisJobs:
@@ -283,6 +430,14 @@ class AnalysisJobs:
                             payload['visualization'] = {'release_activity': chart}
                 except Exception:
                     pass  # Missing or invalid display artifacts must not fail Quick Analysis.
+                try:
+                    if data_dir is not None:
+                        repository_activity = _repository_visualization(data_dir, session)
+                        if repository_activity is not None:
+                            payload.setdefault('visualization', {})['repository_activity'] = repository_activity
+                except Exception as exc:
+                    logger.debug('Repository visualization unavailable for run %s (%s)',
+                                 session.report.analysis_run_id, type(exc).__name__)
                 # Preview is optional and uses only the validated Quick Analysis session.
                 try:
                     _, gaps, _, audit = self.orchestrator.prepare_research(session)

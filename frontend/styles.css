@@ -207,6 +207,8 @@ code, pre, .long-value { font-family: var(--mono); }
   display: flex; align-items: center; gap: 10px; margin-top: 12px; padding: 11px 14px;
   border: 1px solid var(--border); border-radius: 9px; background: var(--surface); color: var(--secondary);
 }
+#quick-reconnect { flex-shrink: 0; }
+.pipeline-bar:has(#quick-reconnect:not([hidden])) { flex-wrap: wrap; }
 .pipeline-bar[data-state='busy'] { background: var(--primary-soft); border-color: var(--primary-border); }
 .pipeline-bar[data-state='error'], .pipeline-bar[data-state='offline'] { background: var(--danger-soft); color: var(--danger); }
 .progress { min-width: 0; overflow-wrap: anywhere; }

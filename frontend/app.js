@@ -51,6 +51,7 @@ let busy = false;
 let apiConnected = false;
 let serverCapabilities = {};
 let pollController;
+let pendingQuick = null;
 let timerInterval;
 let startTimeMs = 0;
 const sessionHistory = [];
@@ -157,11 +158,9 @@ function showAnalysisProgress(message, state) {
   if ($('progress').textContent !== message) $('progress').textContent = message;
 }
 
-function startTimer() {
-  startTimeMs = performance.now();
-  const el = $('elapsed-timer');
-  el.hidden = false;
-  el.textContent = 'Total waiting time 0.0s';
+function startTimer(startedAt) {
+  startTimeMs = startedAt;
+  showWaitingTime(performance.now() - startedAt);
   clearInterval(timerInterval);
   timerInterval = setInterval(() => showWaitingTime(performance.now() - startTimeMs), 100);
 }
@@ -221,6 +220,10 @@ function analysisOutcome(job) {
 }
 
 function showQuickOutcome(entry) {
+  if (pendingQuick) {
+    showWaitingTime(performance.now() - pendingQuick.startedAt);
+    return;
+  }
   showAnalysisProgress('', 'idle');
   showWaitingTime(entry.waitingTime);
 }
@@ -284,6 +287,11 @@ async function api(path, { signal, ...options } = {}) {
     }
     if (!response.ok) throw new Error(Object.hasOwn(API_MESSAGES, payload?.error) ? payload.error : 'http_error');
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('invalid_api_response');
+    if (apiConnected && $('connection').textContent === 'Server request interrupted') {
+      $('connection').textContent = 'Server connected';
+      $('connection').className = 'connection online';
+      $('reconnect-api').hidden = true;
+    }
     return payload;
   } finally {
     clearTimeout(timeout);
@@ -308,10 +316,12 @@ const jobPath = (id) => '/api/analyses/' + encodeURIComponent(id);
 
 function lock(value) {
   busy = value;
-  $('analyze').disabled = value || !apiConnected;
+  $('analyze').disabled = value || !apiConnected || Boolean(pendingQuick);
+  $('quick-reconnect').hidden = !pendingQuick || value;
+  $('quick-reconnect').disabled = !apiConnected;
   const btnText = $('analyze').querySelector('.btn-text');
   if (btnText) btnText.textContent = value ? 'Analyzing…' : 'Analyze';
-  document.querySelectorAll('.preset-chip, .launch-card').forEach((el) => { el.disabled = value; });
+  document.querySelectorAll('.preset-chip, .launch-card').forEach((el) => { el.disabled = value || Boolean(pendingQuick); });
 }
 
 function disclosure(title, className = '') {
@@ -433,6 +443,12 @@ function renderOverview(job) {
 
   const availability = dashboardCard('Data availability');
   availability.append(...sourceStatusRows(job), openSection('sources'));
+  const repository = repositorySeries(job);
+  if (repository) {
+    const commits = repository.groups.commits?.count;
+    availability.append(node('p', measured(commits) ? count(commits) + ' GitHub commits collected' : 'Collected GitHub observations are available.', 'muted'),
+      openSection('activity'));
+  }
   const insights = dashboardCard('AI Insights');
   const summary = node('p', null, 'muted');
   summary.id = 'overview-research-status';
@@ -454,6 +470,60 @@ function sourceStatusRows(job) {
     row('Release inventory', observed?.coverage_status === 'partial' ? 'Incomplete' : coverageLabel(availability?.status)),
     row('Verified release measurements', RELEASE_METRICS.some(([key]) => measured(job.features?.[key])) ? 'Available' : 'Unavailable'),
   ];
+}
+
+const REPOSITORY_GROUPS = {
+  commits: ['Commits collected', 'Commit'], contributors: ['Contributors observed', 'Contributor'],
+  issues: ['Issues collected', 'Issue'], pull_requests: ['Pull requests collected', 'Pull request'],
+  releases: ['GitHub releases collected', 'GitHub release'],
+};
+
+function repositorySeries(job) {
+  const series = job.visualization?.repository_activity;
+  return series?.status === 'available' && series.scope === 'repository'
+    && series.repository_id === job.report.mapping?.repo_id && series.cutoff_at === job.report.cutoff_at ? series : null;
+}
+
+function renderRepositoryObservations(card, series) {
+  card.append(node('p', 'These counts describe records collected during this analysis. Repository activity may include components other than this Python package.', 'muted'));
+  const counts = node('div', null, 'overview-facts');
+  for (const [group, [label]] of Object.entries(REPOSITORY_GROUPS)) {
+    const item = series.groups[group];
+    const scope = item?.collection_status === 'failed' ? ' · Collection error'
+      : item?.collection_status === 'partial' || item?.records_incomplete ? ' · Partial collection' : '';
+    const value = measured(item?.count) ? count(item.count) + scope
+      : item?.collection_status === 'not_collected' ? 'Not collected' : 'Unavailable' + scope;
+    counts.append(row(label, value));
+  }
+  card.append(counts);
+  if (series.monthly_commits?.some((point) => measured(point.count))) {
+    card.append(node('h4', 'Commit activity in collected records'),
+      renderMonthlyChart({ ...series, monthly_counts: series.monthly_commits }, 'repository', true));
+  }
+  const states = node('div', null, 'dashboard-grid');
+  const stateLabels = { open: 'Open', closed: 'Closed', merged: 'Merged', unknown: 'Merge status unknown' };
+  for (const [group, title] of [['issues', 'Collected issues by state'], ['pull_requests', 'Collected pull requests by state']]) {
+    const values = Object.entries(series.groups[group]?.states || {})
+      .filter(([, value]) => measured(value)).map(([key, value]) => ({ label: stateLabels[key] || human(key), value }));
+    if (!values.length) continue;
+    const section = node('section');
+    section.append(node('h4', title), renderBars(values, 'States at observation time.'));
+    states.append(section);
+  }
+  if (states.childElementCount) card.append(states);
+  if (series.recent_activity?.length) {
+    const list = node('ul', null, 'release-timeline');
+    for (const item of series.recent_activity) {
+      const label = REPOSITORY_GROUPS[item.group]?.[1] || 'Repository observation';
+      const entry = node('li');
+      const time = node('time', shortDate(item.at));
+      time.dateTime = item.at;
+      entry.append(link(item.url, item.title ? label + ' · ' + item.title : label), time);
+      list.append(entry);
+    }
+    card.append(node('h4', 'Recent repository observations'), list);
+  }
+  card.append(node('p', 'The collection may cover only part of the repository history.', 'muted'));
 }
 
 function releaseChart(job, location) {
@@ -531,12 +601,14 @@ function chartValues(labels, points) {
   return details;
 }
 
-function renderMonthlyChart(series, location) {
+function renderMonthlyChart(series, location, repository = false) {
   const entries = series.monthly_counts;
   const chart = node('figure', null, 'chart-figure monthly-chart');
   const partial = series.coverage_status === 'partial';
-  const summary = 'Versions by first retained upload, grouped by UTC calendar month.';
-  const { svg, y } = chartAxes(partial ? 'Observed monthly releases' : 'Monthly releases', summary, Math.max(...entries.map((point) => point.count ?? 0)));
+  const summary = repository ? 'Collected commits grouped by UTC calendar month.'
+    : 'Versions by first available upload, grouped by UTC calendar month.';
+  const title = repository ? 'Commit activity in collected records' : partial ? 'Observed monthly releases' : 'Monthly releases';
+  const { svg, y } = chartAxes(title, summary, Math.max(...entries.map((point) => point.count ?? 0)));
   const patternId = 'partial-month-' + location;
   const defs = svgEl('defs');
   const pattern = svgEl('pattern', { id: patternId, width: 6, height: 6, patternUnits: 'userSpaceOnUse' });
@@ -548,7 +620,7 @@ function renderMonthlyChart(series, location) {
   entries.forEach((entry, index) => {
     const x = 39 + (index + 0.5) * span;
     const known = measured(entry.count);
-    const label = calendarMonth(entry.month) + ' · ' + (known ? count(entry.count) + ' releases' : 'Not enough data')
+    const label = calendarMonth(entry.month) + ' · ' + (known ? count(entry.count) + (repository ? ' commits' : ' releases') : 'Not enough data')
       + (entry.partial_month ? ' · Incomplete month' : '');
     const shape = known && entry.count > 0
       ? svgEl('rect', { x: x - span * 0.29, y: y(entry.count), width: span * 0.58,
@@ -564,16 +636,18 @@ function renderMonthlyChart(series, location) {
       svg.append(svgEl('text', { x, y: 163, 'text-anchor': 'middle' }, year));
     }
   });
-  const caption = node('figcaption', 'Monthly version counts · PyPI observed ' + shortDate(series.observed_at));
+  const caption = node('figcaption', (repository ? 'GitHub observed ' : 'Monthly version counts · PyPI observed ')
+    + shortDate(series.observed_at));
   const legend = node('div', null, 'chart-legend');
   legend.append(node('span', 'Observed', 'legend-observed'));
   if (entries.some((entry) => entry.partial_month)) legend.append(node('span', 'Incomplete month', 'legend-partial'));
   if (entries.some((entry) => !measured(entry.count))) legend.append(node('span', 'Not enough data', 'legend-unknown'));
   chart.append(svg, legend, caption);
   if (partial) chart.append(node('p', 'Some release information is missing. Counts describe the available observations and may underestimate actual release activity. Months marked as not enough data have no confirmed count.', 'muted'));
-  chart.append(chartValues(['Month (UTC)', partial ? 'Observed releases' : 'Releases', 'Coverage'], entries.map((entry) => [
+  if (repository) chart.append(node('p', 'Months with no retained commit records have an unknown count.', 'muted'));
+  chart.append(chartValues(['Month (UTC)', repository ? 'Collected commits' : partial ? 'Observed releases' : 'Releases', 'Coverage'], entries.map((entry) => [
     calendarMonth(entry.month, 'long'), measured(entry.count) ? count(entry.count) : '—',
-    !measured(entry.count) ? 'Not enough data' : entry.partial_month ? 'Incomplete month' : partial ? 'Observed records' : 'Observed month',
+    !measured(entry.count) ? 'Not enough data' : entry.partial_month ? 'Incomplete month' : partial ? 'Observed records' : repository ? 'Collected records' : 'Observed month',
   ])));
   return chart;
 }
@@ -612,7 +686,7 @@ function renderActivity(job) {
   const target = $('package-activity');
   const features = job.features || {};
   const series = releaseSeries(job);
-  const activity = dashboardCard(series?.coverage_status === 'partial' ? 'Observed release activity' : 'Release activity');
+  const activity = dashboardCard('PyPI release activity');
   activity.append(releaseChart(job, 'activity'));
   target.replaceChildren(activity);
   if (series) {
@@ -651,14 +725,18 @@ function renderActivity(job) {
     : node('p', 'Prediction measurements are unavailable at this cutoff.', 'muted'));
   target.append(validated);
 
-  const repository = dashboardCard('Repository activity');
+  const repository = dashboardCard('GitHub repository activity');
+  const repositoryData = repositorySeries(job);
+  if (repositoryData) renderRepositoryObservations(repository, repositoryData);
+  else repository.append(node('p', 'No eligible GitHub activity observations are available for this analysis date.', 'muted'));
+  const verified = node('section');
   if (!REPOSITORY_METRICS.some(([key]) => measured(features[key]))) {
-    repository.append(node('strong', 'Repository activity counts could not be verified for this analysis.'),
+    verified.append(node('strong', 'Verified repository measurements unavailable.'),
       node('p', 'The counts require enough source information to verify repository activity for the analysis date.', 'muted'));
   } else {
-    repository.append(node('p', 'These measurements describe the linked repository.', 'muted'));
+    verified.append(node('h4', 'Verified repository measurements'), node('p', 'These measurements describe the linked repository.', 'muted'));
     if (measured(features.contributor_count_12m)) {
-      repository.append(row('Contributors in the last 12 months', count(features.contributor_count_12m)));
+      verified.append(row('Contributors in the last 12 months', count(features.contributor_count_12m)));
     }
     for (const [fields, summary] of [
       [REPOSITORY_METRICS.slice(0, 3), 'Commit counts in overlapping windows.'],
@@ -666,9 +744,10 @@ function renderActivity(job) {
       [REPOSITORY_METRICS.slice(6, 8), 'Pull request events in the last 12 months.'],
     ]) {
       const values = fields.map(([key, label]) => ({ label, value: features[key] }));
-      if (values.some(({ value }) => measured(value))) repository.append(renderBars(values, summary));
+      if (values.some(({ value }) => measured(value))) verified.append(renderBars(values, summary));
     }
   }
+  repository.append(verified);
   target.append(repository);
 }
 
@@ -889,13 +968,31 @@ function appendFindings(panel, items, historical) {
 function renderMaintenanceInsights(entry, grounded) {
   const panel = $('maintenance-insights');
   panel.replaceChildren(node('h3', 'AI maintenance insights'));
-  const items = [...grounded].find(([topic]) => topic.agent_kind === 'maintenance_lifecycle')?.[1] || [];
-  if (items.length) {
-    panel.append(node('p', 'These AI findings come from collected sources. Official notices are verified separately.', 'muted'));
-    appendFindings(panel, items.slice(0, 3), isHistorical(entry));
+  const kind = 'maintenance_lifecycle';
+  const state = entry.research;
+  const preview = entry.job.research_preview;
+  const result = state.phase === 'complete' ? state.result : null;
+  const specialist = result?.specialists?.find((item) => item.agent_kind === kind);
+  const decision = (result?.routing || preview?.routing)?.find((item) => item.agent_kind === kind);
+  if (specialist) {
+    const { items, status } = researchTopic(result, specialist, grounded);
+    panel.append(pill(status.label, items.length ? 'accent' : 'neutral'));
+    if (status.message) panel.append(node('p', status.message, 'muted'));
+    if (items.length) {
+      panel.append(node('p', 'These AI findings come from collected sources. Official notices are verified separately.', 'muted'));
+      appendFindings(panel, items.slice(0, 3), isHistorical(entry));
+    }
   } else {
-    panel.append(node('p', entry.research.result ? 'No maintenance finding with sufficient supporting evidence was produced.'
-      : 'Open AI Insights to see which maintenance topics can be analyzed.', 'muted'));
+    let message = 'Maintenance research has not been requested. Open AI Insights to get started.';
+    if (!preview || preview.provider_configured === false || result?.overall_status === 'unavailable') {
+      message = preview ? researchMessage(entry, 0) || AI_ERRORS.missing_llm_provider
+        : 'AI analysis is unavailable for this report.';
+    } else if (decision?.should_run === false) {
+      message = aiExplanation(decision.reason_code) || 'There is too little relevant evidence to analyze maintenance.';
+    } else if (result || state.phase !== 'idle') {
+      message = researchMessage(entry, 0) || 'No maintenance finding with supporting evidence was produced.';
+    }
+    panel.append(node('p', message, 'muted'));
   }
   panel.append(openSection('insights'));
 }
@@ -946,21 +1043,23 @@ function renderCitation(finding, receipt, source) {
   finding.append(details);
 }
 
+function researchTopic(research, specialist, grounded) {
+  const kind = specialist.agent_kind;
+  const route = research.routing?.find((item) => item.agent_kind === kind);
+  const run = research.execution?.find((item) => item.agent_kind === kind);
+  const items = grounded.get(specialist) || [];
+  return { specialist, kind, run, items,
+    status: specialistStatus(specialist, route, run, items, research.provider_diagnostics || []) };
+}
+
 function renderResearch(research, timings, grounded, historical) {
   const container = $('research-result');
   container.replaceChildren();
   const routes = research.routing || [];
-  const execution = research.execution || [];
   const specialists = research.specialists || [];
   const distinct = new Set([...grounded.values()].flat().map(({ insight }) => insight.statement.trim().replace(/\s+/g, ' ')));
   const calls = research.provider_diagnostics || [];
-  const topics = specialists.map((specialist) => {
-    const kind = specialist.agent_kind;
-    const route = routes.find((item) => item.agent_kind === kind);
-    const run = execution.find((item) => item.agent_kind === kind);
-    const items = grounded.get(specialist) || [];
-    return { specialist, kind, run, items, status: specialistStatus(specialist, route, run, items, calls) };
-  });
+  const topics = specialists.map((specialist) => researchTopic(research, specialist, grounded));
   const totals = { findings: 0, empty: 0, errors: 0, skipped: 0 };
   for (const topic of topics) totals[topic.status.kind] += 1;
   const status = node('div', null, 'research-summary');
@@ -1065,16 +1164,21 @@ function researchMessage(entry, findingCount) {
   const preview = entry.job.research_preview;
   if (state.phase === 'complete' && state.result) {
     const result = state.result;
-    if (result.overall_status === 'unavailable') return aiExplanation(result.reason) || AI_ERRORS.agent_provider_unavailable;
+    if (['failed', 'unavailable'].includes(result.overall_status) && !findingCount) {
+      const failures = [...new Set((result.provider_diagnostics || []).filter((call) => !call.success)
+        .map((call) => aiExplanation(call.error_code)).filter(Boolean))];
+      const reason = (failures.length === 1 && failures[0]) || aiExplanation(result.reason)
+        || (result.overall_status === 'unavailable' ? AI_ERRORS.agent_provider_unavailable : 'AI analysis could not finish.');
+      const configured = preview?.provider_configured !== false && result.reason !== 'missing_llm_provider';
+      return reason + ' Your package report is still available.'
+        + (configured ? ' Prepare a new package analysis for another attempt.' : '');
+    }
     if (result.routing?.length && result.routing.every((item) => !item.should_run)) {
       return 'AI analysis was skipped because the report has too little relevant source information.';
     }
     if (findingCount) {
       return result.overall_status === 'complete' ? 'Findings with supporting sources are available.'
         : 'Some topics had limited results. Available findings are shown below.';
-    }
-    if (result.overall_status === 'failed') {
-      return 'AI analysis could not finish. Your package report is still available. Prepare a new package analysis for another attempt.';
     }
     return AI_ERRORS.no_grounded_findings;
   }
@@ -1109,8 +1213,9 @@ function renderResearchWorkspace(entry) {
   button.disabled = !apiConnected || active || !preview?.eligible_specialist_count || preview?.provider_configured === false;
   button.textContent = state.phase === 'interrupted' ? 'Reconnect to analysis'
     : state.phase === 'submit_interrupted' ? 'Submit analysis again' : 'Generate insights';
-  const terminalFailure = state.result?.overall_status === 'failed';
-  $('research-new').hidden = !terminalFailure && !['failed', 'expired'].includes(state.phase);
+  const terminalFailure = ['failed', 'unavailable'].includes(state.result?.overall_status);
+  const providerMissing = preview?.provider_configured === false || state.result?.reason === 'missing_llm_provider';
+  $('research-new').hidden = providerMissing || (!terminalFailure && !['failed', 'expired'].includes(state.phase));
   $('research-new').title = entry.request ? 'Restore the original package and analysis settings.'
     : 'Prepare this package using the currently selected settings.';
   const findingCount = [...grounded.values()].reduce((sum, items) => sum + items.length, 0);
@@ -1222,37 +1327,57 @@ $('research-new').addEventListener('click', () => {
   $('identifier').focus();
 });
 
-async function submit(body) {
-  if (busy || !apiConnected) return;
+function offerQuickReconnect(message) {
+  showAnalysisProgress(message, 'error');
+  showWaitingTime(performance.now() - pendingQuick.startedAt);
+}
+
+async function submit(body, resume = null) {
+  if (busy || !apiConnected || (pendingQuick && !resume)) return;
+  const state = resume || { body, id: null, startedAt: performance.now() };
   lock(true);
-  stopResearchPolling();
-  activeEntry = null;
-  renderHistory();
-  closeJsonDrawer();
-  setWorkspace(false);
-  startTimer();
+  if (!resume) {
+    stopResearchPolling();
+    activeEntry = null;
+    renderHistory();
+    closeJsonDrawer();
+    setWorkspace(false);
+  }
+  startTimer(state.startedAt);
   const target = body.request?.identifier || 'synthetic example';
-  showAnalysisProgress('Submitting analysis for ' + target + '…', 'busy');
+  showAnalysisProgress(resume ? 'Reconnecting to the existing package analysis…'
+    : 'Submitting analysis for ' + target + '…', 'busy');
   const controller = new AbortController();
   pollController = controller;
   try {
-    let job = await api('/api/analyses', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body), signal: controller.signal,
-    });
-    const id = job.id;
-    if (typeof id !== 'string' || !id) throw new Error('invalid_api_response');
-    while (JOB_PENDING.includes(job.status)) {
+    let job;
+    if (state.id) {
+      job = await api(jobPath(state.id), { signal: controller.signal });
+    } else {
+      job = await api('/api/analyses', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body), signal: controller.signal,
+      });
+      if (typeof job.id !== 'string' || !job.id) throw new Error('invalid_api_response');
+      state.id = job.id;
+      pendingQuick = state;
+    }
+    while (true) {
+      if (controller.signal.aborted) return;
+      if (job.id !== state.id) throw new Error('invalid_api_response');
+      if (!JOB_PENDING.includes(job.status)) break;
       showAnalysisProgress(job.status === 'queued' ? 'Queued · ' + target
         : 'Analyzing ' + target + ' · Collecting and processing available evidence.', 'busy');
       await waitForPoll(controller.signal);
       if (controller.signal.aborted) return;
-      job = await api(jobPath(id), { signal: controller.signal });
-      if (job.id !== id) throw new Error('invalid_api_response');
+      job = await api(jobPath(state.id), { signal: controller.signal });
     }
-    if (controller.signal.aborted) return;
-    if (job.status === 'failed') throw new Error(Object.hasOwn(API_MESSAGES, job.error) ? job.error : 'analysis_failed');
+    if (job.status === 'failed') {
+      pendingQuick = null;
+      throw new Error(Object.hasOwn(API_MESSAGES, job.error) ? job.error : 'analysis_failed');
+    }
     if (job.status !== 'complete' || !job.report?.package_id) throw new Error('invalid_api_response');
+    pendingQuick = null;
     const waitingTime = stopTimer();
     const tag = job.source === 'mock' ? scenarioLabels.get(body.scenario) || human(body.scenario) : '';
     const entry = {
@@ -1268,10 +1393,20 @@ async function submit(body) {
     if (controller.signal.aborted) return;
     stopTimer();
     showConnectionIssue(error);
-    showAnalysisProgress(apiMessage(error.message), 'error');
-    if (error.message === 'github_package_selection_required' || error.message === 'github_mapping_unresolved') {
-      showMappingHint();
-      if (!$('mapping-field').hidden) $('package').focus();
+    const code = error.message;
+    if (pendingQuick && (transportError(code) || ['http_error', 'invalid_api_response'].includes(code))) {
+      offerQuickReconnect(apiMessage(code) + ' Reconnect to the existing package analysis.');
+    } else {
+      pendingQuick = null;
+      const message = state.id && code === 'job_not_found' ? 'This package analysis has expired. Start a new analysis.'
+        : !state.id && (transportError(code) || ['http_error', 'invalid_api_response'].includes(code))
+          ? 'The submission could not be confirmed. The server may still be processing it.'
+          : apiMessage(code);
+      showAnalysisProgress(message, 'error');
+      if (['github_package_selection_required', 'github_mapping_unresolved'].includes(code)) {
+        showMappingHint();
+        if (!$('mapping-field').hidden) $('package').focus();
+      }
     }
   } finally {
     stopTimer();
@@ -1279,6 +1414,10 @@ async function submit(body) {
     if (pollController === controller) pollController = null;
   }
 }
+
+$('quick-reconnect').addEventListener('click', () => {
+  if (pendingQuick) submit(pendingQuick.body, pendingQuick);
+});
 
 function activateEntry(entry) {
   stopResearchPolling();
@@ -1383,6 +1522,17 @@ function restoreRequest(entry) {
     $('impact').checked = Boolean(request.include_dependency_impact);
   }
   showMappingHint();
+  const note = $('restored-settings');
+  const changes = [];
+  if (request?.mode_requested === 'ENHANCED' && $('mode').value !== 'ENHANCED') {
+    changes.push('The original analysis requested Enhanced analysis. A new analysis will use Standard analysis.');
+  }
+  if (request?.include_dependency_impact && !$('impact').checked) {
+    changes.push('The original analysis requested dependent packages. The current server has no configured dependency dataset.');
+  }
+  note.textContent = changes.join(' ');
+  note.hidden = !changes.length;
+  if (changes.length) $('advanced-options').open = true;
 }
 
 function updateAnalysisSettings() {
@@ -1397,6 +1547,8 @@ function updateAnalysisSettings() {
   const impactUnavailable = live && serverCapabilities.dependency_dataset_configured === false;
   $('mode').querySelector('[value="ENHANCED"]').disabled = enhancedUnavailable;
   $('impact').disabled = impactUnavailable;
+  if (enhancedUnavailable && $('mode').value === 'ENHANCED') $('mode').value = 'CORE';
+  if (impactUnavailable) $('impact').checked = false;
   $('mode-help').textContent = enhancedUnavailable ? 'Enhanced analysis is not configured on this live server.'
     : 'Standard analysis uses PyPI and GitHub data. Enhanced analysis requires an additional compatible prediction model.';
   $('impact-help').textContent = impactUnavailable ? 'A dependency dataset is not configured on this live server.'
@@ -1476,8 +1628,9 @@ document.querySelectorAll('[data-explore]').forEach((trigger) => {
       report = null;
       renderHistory();
       setWorkspace(false);
-      showAnalysisProgress('', 'idle');
+      if (!pendingQuick) showAnalysisProgress('', 'idle');
       $('analysis-form').reset();
+      $('restored-settings').hidden = true;
       showMappingHint();
     }
     $('identifier').focus();
@@ -1493,6 +1646,7 @@ window.addEventListener('pagehide', () => {
 window.addEventListener('pageshow', (event) => {
   if (!event.persisted) return;
   pageController = new AbortController();
+  if (pendingQuick && !busy) offerQuickReconnect('Reconnect to the existing package analysis.');
   if (activeEntry) {
     refreshResearch(activeEntry);
     if (activeEntry.research.id && JOB_PENDING.includes(activeEntry.research.phase)) pollResearch(activeEntry);
@@ -1697,7 +1851,15 @@ function renderObservedIndicators(job) {
   observed.replaceChildren(node('h3', 'Observed maintenance activity'), measures);
   if (!measures.childElementCount) observed.append(node('p', 'Release observations are unavailable for the analysis date.', 'muted'));
   if (job.report.mapping && job.repository_url) observed.append(link(job.repository_url, 'Verified GitHub repository'));
-  if (series) observed.append(openSection('activity'));
+  const repository = repositorySeries(job);
+  if (repository) {
+    for (const group of ['commits', 'issues', 'releases']) {
+      const value = repository.groups[group]?.count;
+      if (measured(value)) observed.append(row(REPOSITORY_GROUPS[group][0], count(value)));
+    }
+    observed.append(node('p', 'These descriptive counts refer to collected repository records.', 'muted'));
+  }
+  if (series || repository) observed.append(openSection('activity'));
   observed.append(node('p', 'Release activity is useful context, but does not establish maintenance status on its own.', 'muted'));
 
   const card = $('observed-indicators');
@@ -2230,7 +2392,8 @@ async function connect() {
   if (activeEntry) refreshResearch(activeEntry);
   reconnect.hidden = true;
   reconnect.disabled = false;
-  if ($('pipeline-bar').dataset.state === 'offline') showAnalysisProgress('', 'idle');
+  if (pendingQuick && !busy) offerQuickReconnect('Reconnect to the existing package analysis.');
+  else if ($('pipeline-bar').dataset.state === 'offline') showAnalysisProgress('', 'idle');
   const pills = $('scenario-pills');
   pills.replaceChildren();
   scenarioLabels.clear();
@@ -2238,7 +2401,7 @@ async function connect() {
     const button = node('button', 'Use synthetic-demo package', 'preset-chip');
     button.type = 'button';
     button.dataset.fill = 'synthetic-demo';
-    button.disabled = busy;
+    button.disabled = busy || Boolean(pendingQuick);
     pills.append(button);
   }
   try {
@@ -2248,7 +2411,7 @@ async function connect() {
       const button = node('button', label, 'preset-chip');
       button.type = 'button';
       button.dataset.scenario = id;
-      button.disabled = busy;
+      button.disabled = busy || Boolean(pendingQuick);
       pills.append(button);
     }
   } catch {

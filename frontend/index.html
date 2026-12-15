@@ -96,6 +96,7 @@
                 <label>Analysis mode<select id="mode" aria-describedby="mode-help"><option value="CORE">Standard analysis</option><option value="ENHANCED">Enhanced analysis</option></select><small id="mode-help" class="muted">Standard analysis uses PyPI and GitHub data. Enhanced analysis requires an additional compatible prediction model.</small></label>
                 <label><span><input type="checkbox" id="impact" aria-describedby="impact-help"> Dependent packages</span><small id="impact-help" class="muted">Shows packages that depend on this library in an available dependency dataset.</small></label>
               </div>
+              <p class="muted" id="restored-settings" hidden></p>
             </details>
           </div>
         </form>
@@ -110,6 +111,7 @@
       <div class="pipeline-bar" id="pipeline-bar" data-state="idle" hidden>
         <div class="progress-dot" aria-hidden="true"></div>
         <div id="progress" class="progress" role="status" aria-live="polite"></div>
+        <button id="quick-reconnect" class="secondary" type="button" hidden>Reconnect to analysis</button>
         <span id="elapsed-timer" class="elapsed-timer" hidden></span>
       </div>
 

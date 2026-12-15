@@ -815,7 +815,7 @@ Specialist panels show grounded findings, data gaps and proposed investigations.
 The workflow uses one package at a time and needs no local dataset.
 
 The [offline demo](frontend/README.md) uses a synthetic bundle, model and replay.
-Run `uv run --frozen reposeer demo-api --live --agent-live` with operator provider
+Run `uv run --frozen --extra functional reposeer demo-api --live --agent-live` with operator provider
 configuration for live collection and optional AI. Add `--model` only for an
 approved compatible artifact. A release-inactivity artifact targets lack of PyPI
 releases. Model A targets confirmed maintenance cessation. These outputs require
