@@ -224,13 +224,16 @@ def test_current_pypi_inventory_supplies_six_release_features_with_raw_lineage(a
     assert saved['core']['limitations'] == bundle.core.limitations
 
 
-def test_quick_visualization_uses_retained_inventory_and_preserves_report(acquisition, monkeypatch):
+@pytest.mark.parametrize('partial', [False, True])
+def test_quick_visualization_uses_retained_inventory_and_preserves_report(acquisition, monkeypatch, partial):
     backend, calls, paths, options = acquisition
     options['release_inventory'] = {
         '1.0': [{'upload_time_iso_8601': '2024-01-01T00:00:00Z'},
                 {'upload_time_iso_8601': '2026-11-01T00:00:00Z'}],
         '2.0': [{'upload_time_iso_8601': '2026-10-01T00:00:00Z'}],
     }
+    if partial:
+        options['release_inventory']['0.1'] = []
     app = ApplicationOrchestrator(backend, data_dir=backend.data_dir, clock=lambda: NOW)
     session = app.analyze_quick('synthetic-demo')
     monkeypatch.setattr(app, 'analyze_quick', lambda *_args, **_options: session)
@@ -248,12 +251,25 @@ def test_quick_visualization_uses_retained_inventory_and_preserves_report(acquis
         assert result['status'] == 'complete' and result['report'] == before
         return result
 
-    chart = publish()['visualization']['release_activity']
+    job = publish()
+    chart = job['visualization']['release_activity']
+    assert job['features'] == session.bundle.core.snapshot.features.model_dump(exclude_none=True)
+    assert chart['dated_versions_observed'] == 2
+    assert chart['versions_listed'] == (3 if partial else 2)
+    assert chart['versions_without_usable_dates'] == int(partial)
+    if partial:
+        assert job['features'] == {}
+        assert before['reason_code'] == 'no_usable_core_features'
+        assert chart['measurement_basis'] == 'observed_inventory'
+        assert chart['coverage_status'] == 'partial' and chart['issues'] == ['version_without_dated_files']
+    else:
+        assert job['features']['releases_total'] == 2
+        assert chart['measurement_basis'] == 'complete_inventory'
     assert chart['cutoff_at'] == before['cutoff_at'] and chart['observed_at'] == session.package.source.retrieved_at
     assert len(chart['monthly_counts']) == 12
     assert chart['monthly_counts'][-2:] == [
         {'month': '2026-10', 'count': 1, 'partial_month': False},
-        {'month': '2026-11', 'count': 0, 'partial_month': True},
+        {'month': '2026-11', 'count': None if partial else 0, 'partial_month': True},
     ]
     assert chart['recent_releases'] == [
         {'version': '2.0', 'uploaded_at': '2026-10-01T00:00:00.000Z'},
@@ -266,6 +282,10 @@ def test_quick_visualization_uses_retained_inventory_and_preserves_report(acquis
     path.write_text(json.dumps({**census, 'cutoff_at': '2025-12-01T00:00:00.000Z'}), encoding='utf-8')
     assert 'visualization' not in publish()
     path.write_text(json.dumps({**census, 'observed_at': '2026-12-01T00:00:00.000Z'}), encoding='utf-8')
+    assert 'visualization' not in publish()
+    wrong_source = json.loads(json.dumps(census))
+    wrong_source['releases'][0]['provenance']['source_url'] = 'https://pypi.org/pypi/different-package/json'
+    path.write_text(json.dumps(wrong_source), encoding='utf-8')
     assert 'visualization' not in publish()
     path.write_text('{invalid', encoding='utf-8')
     assert 'visualization' not in publish()
@@ -411,9 +431,10 @@ def test_quick_with_unresolved_mapping_uses_exact_pypi_description_for_research(
 
 def test_live_quick_reuses_verified_native_fields_and_keeps_quotes_research_only(acquisition):
     backend, calls, _, options = acquisition
-    start = 'Diagnostic details. ' * 160
+    start = 'This project has a maintainer. ' + 'Diagnostic details. ' * 160
     maintenance = 'Support policy: security fixes only for version 1.'
     migration = 'Can we migrate to pandas for tabular processing?'
+    distinct = 'Can we migrate to pandas for tabular processing on version 2?'
     options['pypi_info'] = {'description': '[![Build](https://example.org/badge)](https://example.org/build)',
                             'summary': 'Processes large offline data tables.'}
     options['activity'] = {
@@ -421,7 +442,10 @@ def test_live_quick_reuses_verified_native_fields_and_keeps_quotes_research_only
             {'id': 1000, 'number': 1, 'body': start + maintenance, 'html_url': 'https://github.com/synthetic/demo/issues/1'},
             {'id': 1001, 'number': 2, 'body': migration, 'html_url': 'https://github.com/synthetic/demo/issues/2'},
             {'id': 1002, 'number': 3, 'body': 'This maintainer has resigned.', 'html_url': 'https://github.com/other/repo/issues/3'},
-            {'id': 1003, 'number': 4, 'body': migration, 'html_url': 'https://github.com/synthetic/demo/issues/4'},
+            {'id': 1003, 'number': 4, 'body': f'## {migration}', 'html_url': 'https://github.com/synthetic/demo/issues/4'},
+            {'id': 1005, 'number': 6, 'body': distinct, 'html_url': 'https://github.com/synthetic/demo/issues/6'},
+            {'id': 1006, 'number': 7, 'body': 'The serializer replaces a tag instead of raising an error.',
+             'html_url': 'https://github.com/synthetic/demo/issues/7'},
             {'id': 1004, 'number': 5, 'body': 'The project is unmaintained.',
              'html_url': 'https://github.com/synthetic/demo/issues/../../../other/repo/issues/5'},
         ],
@@ -459,7 +483,15 @@ def test_live_quick_reuses_verified_native_fields_and_keeps_quotes_research_only
     assert all(row['should_run'] and row['selected_source_count'] <= 3 and row['selected_text_chars'] <= 6000
                for row in result['routing'])
     assert all(len(item.text_excerpt) <= 2000 for child in received for item in child.candidates)
-    assert sum(item.text_excerpt == migration for child in received for item in child.candidates) == 1
+    passages = [item.text_excerpt for child in received for item in child.candidates]
+    assert sum(migration in text for text in passages) == 1 and distinct in passages
+    assert any('Discussed compatibility with version 2.' in text for text in passages)
+    assert not any('serializer replaces a tag' in text for text in passages)
+    _, _, _, preview = runtime.prepare_research(session)
+    assert result['routing'] == [row.model_dump(mode='json') for row in preview.routing]
+    assert {child.agent_kind: {item.source_ref for item in child.candidates} for child in received} == {
+        row.agent_kind: set(row.selected_source_refs) for row in preview.routing
+    }
     assert all('other/repo' not in str(row) for row in result['sources'])
     receipt = next(row for row in result['grounding'] if row['supporting_quote'] == maintenance)
     locator = next(row for row in result['sources'] if row['source_id'] == receipt['source_ref'])

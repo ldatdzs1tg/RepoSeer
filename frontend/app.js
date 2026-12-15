@@ -302,24 +302,27 @@ function renderOverview(job) {
   const overview = $('package-overview');
   const pkg = job.package;
   const features = job.features || {};
+  const observed = releaseSeries(job);
   const aggregateCount = measured(features.releases_total);
   const listedCount = !aggregateCount && measured(pkg?.release_count);
-  const latest = pkg?.source?.retrieved_at <= report.cutoff_at && pkg?.latest_upload_at <= report.cutoff_at
+  const latest = pkg?.source?.retrieved_at <= report.cutoff_at && pkg?.latest_upload_at <= pkg.source.retrieved_at
     ? pkg.latest_upload_at : null;
   const age = measured(features.days_since_latest_release) ? count(features.days_since_latest_release) + ' days' : null;
   const metrics = node('div', null, 'metric-grid');
   metrics.append(
     metricCard('Observed version', pkg?.version, pkg?.source ? 'PyPI · ' + shortDate(pkg.source.retrieved_at) : 'Metadata unavailable'),
-    metricCard('Last release', age ?? (latest && shortDate(latest)), age ? 'Since latest observed release at cutoff'
+    metricCard(age ? 'Last release' : 'Latest retained upload', age ?? (latest && shortDate(latest)), age ? 'Since latest observed release at cutoff'
       : latest ? 'Latest retained PyPI upload' : 'Eligible release date unavailable'),
     metricCard(listedCount ? 'Versions listed by PyPI' : 'Total observed releases',
       aggregateCount ? count(features.releases_total) : listedCount ? count(pkg.release_count) : null,
       aggregateCount ? 'Validated release inventory' : listedCount ? 'Observed project metadata' : 'Release inventory unavailable'),
-    metricCard('Releases in last 12 months', measured(features.release_count_12m) ? count(features.release_count_12m) : null,
-      measured(features.release_count_12m) ? 'Window ending at the analysis cutoff' : 'Eligible release coverage unavailable')
+    measured(features.release_count_12m)
+      ? metricCard('Releases in last 12 months', count(features.release_count_12m), 'Window ending at the analysis cutoff')
+      : metricCard('Dated releases observed', measured(observed?.dated_versions_observed) ? count(observed.dated_versions_observed) : null,
+        observed ? 'Retained PyPI versions with usable dates' : 'Eligible release coverage unavailable')
   );
   const grid = node('div', null, 'dashboard-grid dashboard-overview');
-  const activity = dashboardCard('Release activity');
+  const activity = dashboardCard(observed?.coverage_status === 'partial' ? 'Observed release activity' : 'Release activity');
   activity.append(releaseChart(job, 'overview'), openSection('activity'));
   const maintenance = dashboardCard('Maintenance outlook');
   const risk = report.prediction?.risk_level;
@@ -351,16 +354,20 @@ function sourceStatusRows(job) {
   const metadata = Boolean(job.package || report.sources.some((source) => source.source === 'pypi_json'));
   const github = report.sources.some((source) => source.source === 'github_rest');
   const availability = report.coverage.find((item) => item.coverage_id === 'core-releases');
+  const observed = releaseSeries(job);
   return [
     row('PyPI metadata', metadata ? 'Observed' : 'Unavailable'),
     row('Linked repository', report.mapping ? 'Verified mapping' : github ? 'GitHub observed · mapping unverified' : 'Unverified'),
-    row('Release measurements', coverageLabel(availability?.status)),
+    row('Release observations', observed ? 'Available' : 'Unavailable'),
+    row('Release inventory', observed?.coverage_status === 'partial' ? 'Incomplete' : coverageLabel(availability?.status)),
+    row('Validated release features', RELEASE_METRICS.some(([key]) => measured(job.features?.[key])) ? 'Available' : 'Unavailable'),
   ];
 }
 
 function releaseChart(job, location) {
   const series = releaseSeries(job);
-  if (series?.monthly_counts?.some((point) => measured(point.count))) return renderMonthlyChart(series, location);
+  if (series?.monthly_counts?.length && (series.coverage_status === 'partial'
+      || series.monthly_counts.some((point) => measured(point.count)))) return renderMonthlyChart(series, location);
   const features = job.features || {};
   const windows = RELEASE_METRICS.slice(3).map(([key, label]) => ({ label, value: features[key] }));
   const [recent, six, year] = windows.map(({ value }) => value);
@@ -435,8 +442,9 @@ function chartValues(labels, points) {
 function renderMonthlyChart(series, location) {
   const entries = series.monthly_counts;
   const chart = node('figure', null, 'chart-figure monthly-chart');
+  const partial = series.coverage_status === 'partial';
   const summary = 'Versions by first retained upload, grouped by UTC calendar month.';
-  const { svg, y } = chartAxes('Monthly releases', summary, Math.max(...entries.map((point) => point.count ?? 0)));
+  const { svg, y } = chartAxes(partial ? 'Observed monthly releases' : 'Monthly releases', summary, Math.max(...entries.map((point) => point.count ?? 0)));
   const patternId = 'partial-month-' + location;
   const defs = svgEl('defs');
   const pattern = svgEl('pattern', { id: patternId, width: 6, height: 6, patternUnits: 'userSpaceOnUse' });
@@ -448,7 +456,7 @@ function renderMonthlyChart(series, location) {
   entries.forEach((entry, index) => {
     const x = 39 + (index + 0.5) * span;
     const known = measured(entry.count);
-    const label = calendarMonth(entry.month) + ' · ' + (known ? count(entry.count) + ' releases' : 'Unavailable')
+    const label = calendarMonth(entry.month) + ' · ' + (known ? count(entry.count) + ' releases' : 'Unknown')
       + (entry.partial_month ? ' · Partial month' : '');
     const shape = known && entry.count > 0
       ? svgEl('rect', { x: x - span * 0.29, y: y(entry.count), width: span * 0.58,
@@ -468,10 +476,12 @@ function renderMonthlyChart(series, location) {
   const legend = node('div', null, 'chart-legend');
   legend.append(node('span', 'Observed', 'legend-observed'));
   if (entries.some((entry) => entry.partial_month)) legend.append(node('span', 'Partial month', 'legend-partial'));
-  if (entries.some((entry) => !measured(entry.count))) legend.append(node('span', 'Unavailable', 'legend-unknown'));
-  chart.append(svg, legend, caption, chartValues(['Month (UTC)', 'Releases', 'Coverage'], entries.map((entry) => [
+  if (entries.some((entry) => !measured(entry.count))) legend.append(node('span', 'Unknown', 'legend-unknown'));
+  chart.append(svg, legend, caption);
+  if (partial) chart.append(node('p', 'Based on retained, dated releases. The inventory is incomplete, so actual release activity may be higher.', 'muted'));
+  chart.append(chartValues(['Month (UTC)', partial ? 'Observed releases' : 'Releases', 'Coverage'], entries.map((entry) => [
     calendarMonth(entry.month, 'long'), measured(entry.count) ? count(entry.count) : '—',
-    entry.partial_month ? 'Partial month' : measured(entry.count) ? 'Observed month' : 'Unavailable',
+    !measured(entry.count) ? 'Unknown' : entry.partial_month ? 'Partial month' : partial ? 'Observed records' : 'Observed month',
   ])));
   return chart;
 }
@@ -487,7 +497,7 @@ function renderCumulativeChart(series) {
   const x = (value) => firstYear === lastYear ? 253 : 48 + 410 * (Number(value.period.slice(-4)) - firstYear) / (lastYear - firstYear);
   const path = values.map((entry, index) => index === 0 ? 'M ' + x(entry) + ' ' + y(entry.count)
     : 'H ' + x(entry) + ' V ' + y(entry.count)).join(' ');
-  svg.append(svgEl('path', { d: path, class: 'chart-line' }));
+  if (series.coverage_status !== 'partial') svg.append(svgEl('path', { d: path, class: 'chart-line' }));
   const labelEvery = Math.max(1, Math.ceil((lastYear - firstYear) / 5));
   const labels = new Set([firstYear, lastYear]);
   for (let year = firstYear + labelEvery; year < lastYear - labelEvery / 2; year += labelEvery) labels.add(year);
@@ -500,7 +510,8 @@ function renderCumulativeChart(series) {
     dot.append(svgEl('title', {}, entry.period + ' · ' + count(entry.count) + ' releases'));
     svg.append(dot);
   }
-  chart.append(svg, node('figcaption', 'Retained PyPI inventory observed ' + shortDate(series.observed_at) + '.'),
+  chart.append(svg, node('figcaption', 'Retained PyPI inventory observed ' + shortDate(series.observed_at) + '.'
+    + (series.coverage_status === 'partial' ? ' Points show cumulative observations. Years without a point are unknown.' : '')),
     chartValues(['Period', 'Cumulative releases'], values.map((entry) => [entry.period, count(entry.count)])));
   return chart;
 }
@@ -508,14 +519,12 @@ function renderCumulativeChart(series) {
 function renderActivity(job) {
   const target = $('package-activity');
   const features = job.features || {};
-  const activity = dashboardCard('Release activity');
-  const facts = featureFacts(features, RELEASE_METRICS);
-  if (facts.childElementCount) activity.append(facts);
+  const series = releaseSeries(job);
+  const activity = dashboardCard(series?.coverage_status === 'partial' ? 'Observed release activity' : 'Release activity');
   activity.append(releaseChart(job, 'activity'));
   target.replaceChildren(activity);
-  const series = releaseSeries(job);
   if (series) {
-    const history = dashboardCard('Observed release history');
+    const history = dashboardCard('Cumulative observed releases');
     history.append(renderCumulativeChart(series), ...(series.limitations || []).map((value) => node('p', value, 'muted')));
     const timeline = dashboardCard('Recent observed versions');
     const entries = series.recent_releases || [];
@@ -543,6 +552,12 @@ function renderActivity(job) {
   } else {
     activity.append(node('p', 'A dated release inventory eligible at this cutoff is unavailable.', 'muted'));
   }
+
+  const validated = dashboardCard('Validated package measurements');
+  const facts = featureFacts(features, RELEASE_METRICS);
+  validated.append(facts.childElementCount ? facts
+    : node('p', 'Prediction measurements are unavailable at this cutoff.', 'muted'));
+  target.append(validated);
 
   const repository = dashboardCard('Repository activity');
   if (!REPOSITORY_METRICS.some(([key]) => measured(features[key]))) {
@@ -572,6 +587,32 @@ const coverageLabel = (status) => ({
 function renderDataQuality(job) {
   const section = $('data-quality');
   section.replaceChildren(node('h3', 'Data sources and availability'), ...sourceStatusRows(job));
+  const series = releaseSeries(job);
+  if (series) {
+    for (const [label, value] of [
+      ['PyPI versions listed', series.versions_listed], ['Dated versions observed', series.dated_versions_observed],
+      ['Versions without usable dates', series.versions_without_usable_dates],
+    ]) {
+      if (measured(value)) section.append(row(label, count(value)));
+    }
+    if (series.issues?.length || series.limitations?.length) {
+      const inventory = disclosure('Inventory limitations');
+      const issueLabels = {
+        version_without_dated_files: 'Some listed versions have no usable dated distribution files.',
+        invalid_file_upload_timestamp: 'Some distribution upload timestamps could not be validated.',
+      };
+      for (const issue of series.issues || []) {
+        if (issueLabels[issue]) inventory.append(node('p', issueLabels[issue]));
+      }
+      for (const message of series.limitations || []) inventory.append(node('p', message, 'muted'));
+      if (series.issues?.length) {
+        const technical = disclosure('Issue codes');
+        technical.append(node('code', series.issues.join(', ')));
+        inventory.append(technical);
+      }
+      section.append(inventory);
+    }
+  }
   const columns = ['Measurement', 'Availability', 'History', 'Observed records', 'Limitation'];
   const table = node('table', null, 'coverage-matrix');
   const head = node('thead');
@@ -587,7 +628,7 @@ function renderDataQuality(job) {
     ['issues', 'Issues'], ['pull_requests', 'Pull requests']]) {
     const item = report.coverage.find((coverage) => coverage.coverage_id === 'core-' + key);
     const reason = ({
-      historical_unavailable: 'Historical coverage unavailable', not_collected: 'Source not collected',
+      historical_unavailable: 'The required observations were not available at the analysis cutoff.', not_collected: 'Source not collected',
       parse_error: 'Some source records could not be read',
     })[item?.missing_reason] || (item?.missing_reason ? human(item.missing_reason) : '—');
     const history = item?.historical_validity === 'verified' ? 'Verified'
@@ -649,6 +690,60 @@ function specialistStatus(specialist, routing, execution) {
   return status === 'complete' ? 'Completed' : 'Unavailable';
 }
 
+const EVIDENCE_LABELS = {
+  release: 'Release notes', issue: 'GitHub issue', pull_request: 'Pull request', commit: 'Commit',
+  pypi: 'PyPI description', repository: 'Repository description', external: 'External source',
+};
+
+function groundedFindings(research) {
+  const findings = new Map();
+  for (const specialist of research.specialists || []) {
+    const items = [];
+    const seen = new Set();
+    for (const insight of specialist.insights || []) {
+      const citations = (research.grounding || []).filter((receipt) => receipt.insight_id === insight.insight_id
+        && receipt.agent_kind === specialist.agent_kind && receipt.request_id === specialist.request_id
+        && insight.source_refs.includes(receipt.source_ref) && receipt.supporting_quote);
+      if (!citations.length || seen.has(insight.insight_id)) continue;
+      seen.add(insight.insight_id);
+      const sources = research.sources || [];
+      const evidence = citations.map((receipt) => ({
+        receipt,
+        source: sources.find((item) => item.source_id === receipt.source_ref && item.agent_kind === specialist.agent_kind)
+          || sources.find((item) => item.source_id === receipt.source_ref && !item.agent_kind),
+      }));
+      items.push({ insight, evidence });
+    }
+    findings.set(specialist, items);
+  }
+  return findings;
+}
+
+function evidenceText(text, evidence) {
+  for (const { receipt, source } of evidence) {
+    const label = EVIDENCE_LABELS[source?.native_record_type];
+    if (label && receipt.source_ref) {
+      text = text.replaceAll(receipt.source_ref, (match, index, value) => {
+        const identifier = /[\w:#-]/;
+        const embedded = identifier.test(value[index - 1] || '') || identifier.test(value[index + match.length] || '');
+        return embedded ? match : 'the ' + (label.startsWith('GitHub') || label.startsWith('PyPI') ? label : label.toLowerCase());
+      });
+    }
+  }
+  return text;
+}
+
+function evidenceWarnings(evidence) {
+  const tests = [
+    [({ source }) => source?.context_scope === 'repository', 'Repository-level evidence.', 'Includes repository-level evidence.'],
+    [({ receipt }) => receipt.temporal_state === 'after_cutoff',
+      'Observed after the cutoff. Current context only.', 'Includes observations after the cutoff for current context only.'],
+    [({ receipt }) => ['unknown_availability', 'as_of_not_independently_verified'].includes(receipt.temporal_state),
+      'Historical availability has not been verified.', 'Historical availability has not been verified for some sources.'],
+  ];
+  return tests.flatMap(([test, common, mixed]) => evidence.every(test) ? [common] : evidence.some(test) ? [mixed] : []);
+}
+
 function renderCitation(finding, receipt, source) {
   const scopes = { package: 'Package-level source', repository: 'Repository-level source', external: 'External context' };
   const temporalStates = {
@@ -658,14 +753,14 @@ function renderCitation(finding, receipt, source) {
   };
   finding.append(node('blockquote', receipt.supporting_quote, 'research-quote'));
   for (const url of [source?.source_url, receipt.source_url, source?.provenance_url]) {
-    const citation = link(url, 'Supporting source');
+    const citation = link(url, EVIDENCE_LABELS[source?.native_record_type] || 'Supporting source');
     if (citation.tagName === 'A') {
       finding.append(citation);
       break;
     }
   }
   const context = [
-    source?.native_record_type && human(source.native_record_type),
+    source?.published_at && 'Published ' + date(source.published_at),
     scopes[source?.context_scope],
     source?.retrieved_at && 'Observed ' + date(source.retrieved_at),
     receipt.available_at && 'Available ' + date(receipt.available_at),
@@ -694,20 +789,29 @@ function renderCitation(finding, receipt, source) {
   finding.append(details);
 }
 
-function renderResearch(research, timings) {
+function renderResearch(research, timings, grounded) {
   const container = $('research-result');
   container.replaceChildren();
   const routes = research.routing || [];
   const execution = research.execution || [];
   const specialists = research.specialists || [];
+  const distinct = new Set([...grounded.values()].flat().map(({ insight }) => insight.statement.trim().replace(/\s+/g, ' ')));
+  const completedTopics = (execution.length ? execution : specialists).filter((item) => item.status === 'complete').length;
+  const skippedTopics = routes.length ? routes.filter((item) => !item.should_run).length
+    : specialists.filter((item) => item.error_code === 'no_usable_text').length;
+  const findingTopics = [...grounded.values()].filter((items) => items.length).length;
+  const status = node('div', null, 'research-summary');
+  status.append(node('strong', distinct.size + (distinct.size === 1 ? ' grounded finding' : ' grounded findings')
+    + ' across ' + findingTopics + (findingTopics === 1 ? ' topic' : ' topics')),
+    node('p', completedTopics + ' completed · ' + skippedTopics + ' skipped', 'muted'));
+  container.append(status);
   const usefulGaps = new Set();
   const suggestedChecks = new Map();
   const summary = node('div', null, 'overview-facts');
   summary.append(
     row('Topics selected', count(routes.length ? routes.filter((item) => item.should_run).length : null)),
-    row('Topics completed', count((execution.length ? execution : specialists).filter((item) => item.status === 'complete').length)),
-    row('Topics skipped', count(routes.length ? routes.filter((item) => !item.should_run).length
-      : specialists.filter((item) => item.error_code === 'no_usable_text').length)),
+    row('Topics completed', count(completedTopics)),
+    row('Topics skipped', count(skippedTopics)),
     row('AI requests', count(research.provider_calls)),
     row('Research execution time', duration(timings?.research_total_duration_ms)),
   );
@@ -728,7 +832,7 @@ function renderResearch(research, timings) {
     diagnostics.append(detail);
   }
 
-  const panels = node('div', null, 'research-panels');
+  const panels = node('div', null, 'research-panels research-topics');
   for (const specialist of specialists) {
     const kind = specialist.agent_kind;
     const panel = node('article', null, 'research-specialist');
@@ -756,38 +860,34 @@ function renderResearch(research, timings) {
     for (const suggestion of specialist.enrichment_suggestions || []) {
       if (suggestion.objective) suggestedChecks.set(suggestion.objective, suggestion.rationale);
     }
-    for (const insight of specialist.insights || []) {
-      const receipts = (research.grounding || []).filter((item) => item.insight_id === insight.insight_id
-        && item.agent_kind === kind && item.request_id === specialist.request_id
-        && insight.source_refs.includes(item.source_ref) && item.supporting_quote);
-      if (!receipts.length) continue;
+    const items = grounded.get(specialist) || [];
+    const warnings = items.map(({ evidence }) => evidenceWarnings(evidence));
+    const shared = warnings.length > 1
+      ? warnings[0].filter((warning) => !/^(?:Includes )|for some sources/.test(warning)
+        && warnings.every((entry) => entry.includes(warning))) : [];
+    if (shared.length) panel.append(node('p', shared.join(' '), 'finding-qualifier'));
+    for (const [index, { insight, evidence }] of items.entries()) {
       const finding = node('div', null, 'research-finding');
-      finding.append(node('p', insight.statement), node('p', insight.limitation, 'muted'));
-      const qualifiers = new Set();
-      const evidence = disclosure('View supporting evidence');
-      const sources = research.sources || [];
-      for (const receipt of receipts) {
-        const source = sources.find((item) => item.source_id === receipt.source_ref && item.agent_kind === kind)
-          || sources.find((item) => item.source_id === receipt.source_ref && !item.agent_kind);
-        if (source?.context_scope === 'repository') qualifiers.add('Repository-level evidence.');
-        if (receipt.temporal_state === 'after_cutoff') qualifiers.add('Observed after the cutoff. Current context only.');
-        if (['as_of_not_independently_verified', 'unknown_availability'].includes(receipt.temporal_state)) {
-          qualifiers.add('Historical availability has not been verified.');
-        }
+      finding.append(node('p', evidenceText(insight.statement, evidence)),
+        node('p', evidenceText(insight.limitation, evidence), 'muted'));
+      const individual = warnings[index].filter((warning) => !shared.includes(warning));
+      if (individual.length) finding.append(node('p', individual.join(' '), 'finding-qualifier'));
+      const labels = [...new Set(evidence.map(({ source }) => EVIDENCE_LABELS[source?.native_record_type]).filter(Boolean))];
+      const details = disclosure((labels.length ? labels.join(' · ') + ' · ' : '') + 'View evidence');
+      for (const { receipt, source } of evidence) {
         const block = node('div', null, 'research-receipt');
         renderCitation(block, receipt, source);
-        evidence.append(block);
+        details.append(block);
       }
-      if (qualifiers.size) finding.append(node('p', [...qualifiers].join(' '), 'finding-qualifier'));
-      finding.append(evidence);
+      finding.append(details);
       panel.append(finding);
     }
-    if (panel.childElementCount === 2) panel.append(node('p', kind === 'alternatives_migration'
+    if (!items.length) panel.append(node('p', kind === 'alternatives_migration'
       ? 'No verified alternatives available. The collected evidence does not establish a suitable alternative or migration path.'
       : 'This topic finished without a verified finding.', 'muted'));
     panels.append(panel);
   }
-  if (panels.childElementCount && !['failed', 'unavailable'].includes(research.overall_status)) container.append(panels);
+  if (panels.childElementCount && (distinct.size || !['failed', 'unavailable'].includes(research.overall_status))) container.append(panels);
   for (const [title, entries] of [
     ['What remains uncertain', [...usefulGaps].map((value) => [value, null])],
     ['Further investigation', [...suggestedChecks]],
@@ -824,20 +924,21 @@ function stopResearchPolling() {
   $('research-elapsed').hidden = true;
 }
 
-function researchMessage(entry) {
+function researchMessage(entry, findingCount) {
   const state = entry.research;
   const preview = entry.job.research_preview;
   if (state.phase === 'complete' && state.result) {
     const result = state.result;
+    if (result.overall_status === 'unavailable') return 'The AI provider is unavailable.';
     if (result.routing?.length && result.routing.every((item) => !item.should_run)) {
-      return 'No topic had enough relevant evidence to run.';
+      return 'Not enough relevant evidence to generate insights.';
     }
-    return {
-      complete: result.grounding?.length ? 'Grounded findings available.' : 'Analysis finished without verified findings.',
-      partial: 'Some topics could not be completed. Available findings appear below.',
-      unavailable: 'Analysis unavailable',
-      failed: 'AI Insights could not be generated. The package report remains available. See execution details or run a new Quick Analysis for a separate session.',
-    }[result.overall_status] || 'Analysis returned a result.';
+    if (findingCount) {
+      return result.overall_status === 'complete' ? 'Grounded findings available.'
+        : 'Some topics could not be completed. Available findings are shown below.';
+    }
+    if (result.overall_status === 'failed') return 'AI Insights could not be generated. Your package report remains available.';
+    return 'The analysis finished, but no supported findings were established.';
   }
   if (state.message) return state.message;
   return {
@@ -850,7 +951,7 @@ function researchMessage(entry) {
     failed: 'AI-assisted analysis could not finish. Your Quick Analysis remains available.',
     expired: 'This analysis session is no longer available on the server. Run a new analysis to request AI-assisted results.',
   }[state.phase] || (preview?.eligible_specialist_count === 0
-    ? 'No specialist had enough relevant evidence to run.'
+    ? 'Not enough relevant evidence to generate insights.'
     : preview?.provider_configured === false ? 'AI-assisted analysis is unavailable on this server.' : '');
 }
 
@@ -860,6 +961,7 @@ function renderResearchWorkspace(entry) {
   const preview = entry.job.research_preview;
   const active = ['submitting', 'queued', 'running', 'reconnecting'].includes(state.phase);
   const displayedResult = state.phase === 'complete' && state.result;
+  const grounded = displayedResult ? groundedFindings(displayedResult) : new Map();
   $('research-preview').hidden = Boolean(displayedResult);
   if (!displayedResult && supported) renderResearchPreview(preview, active);
   else if (!supported) $('research-preview').replaceChildren();
@@ -870,7 +972,8 @@ function renderResearchWorkspace(entry) {
   button.textContent = state.phase === 'interrupted' ? 'Reconnect to analysis'
     : state.phase === 'submit_interrupted' ? 'Submit analysis again' : 'Generate insights';
   $('research-new').hidden = !['failed', 'expired'].includes(state.phase);
-  const message = supported ? researchMessage(entry) : 'AI analysis is unavailable for this report.';
+  const findingCount = [...grounded.values()].reduce((sum, items) => sum + items.length, 0);
+  const message = supported ? researchMessage(entry, findingCount) : 'AI analysis is unavailable for this report.';
   const overviewStatus = $('overview-research-status');
   if (overviewStatus) overviewStatus.textContent = message || 'Explore maintenance, functionality and alternatives using the collected evidence.';
   const progress = $('research-progress');
@@ -884,7 +987,7 @@ function renderResearchWorkspace(entry) {
     tick();
     researchTimer = setInterval(tick, 250);
   }
-  if (displayedResult) renderResearch(state.result, state.timings);
+  if (displayedResult) renderResearch(state.result, state.timings, grounded);
   else $('research-result').replaceChildren();
 }
 

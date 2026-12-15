@@ -39,7 +39,7 @@ class Submission(BaseModel):
 
 def _release_visualization(data_dir: Path, session: AnalysisSession) -> dict | None:
     # Only a current-run census tied to the validated PyPI observation can provide
-    # calendar-month zeros. A partial inventory still has aggregate fallbacks.
+    # calendar-month zeros. Partial inventories can still show dated versions.
     package = session.package
     if package is None:
         return None
@@ -55,19 +55,23 @@ def _release_visualization(data_dir: Path, session: AnalysisSession) -> dict | N
     cutoff = report.cutoff_at
     source = package.source
     coverage = census.coverage
+    complete = coverage.status == 'complete'
+    window = coverage.time_range
     if (package.package_id != report.package_id or source.source != 'pypi_json'
-            or source.retrieved_at != observed or census.payload_sha256 != source.revision
-            or census.raw_record_id not in source.raw_record_ids
-            or census.cutoff_at != cutoff or observed > cutoff
-            or coverage.data_group != 'releases' or coverage.status != 'complete' or census.issues
-            or coverage.time_range is None or coverage.time_range.end_at != cutoff
-            or coverage.records_observed != len(census.releases)):
+            or source.source_url != f'https://pypi.org/pypi/{report.package_id[5:]}/json'
+            or source.retrieved_at != observed or source.available_at != observed
+            or census.payload_sha256 != source.revision or census.raw_record_id not in source.raw_record_ids
+            or census.cutoff_at != cutoff or observed > cutoff or coverage.data_group != 'releases'
+            or (complete and (census.issues or window is None or window.end_at != cutoff))
+            or (not complete and (coverage.status != 'partial' or not census.releases))
+            or coverage.records_observed != len(census.releases)
+            or (package.release_count is not None and package.release_count < len(census.releases))):
         return None
 
     releases = sorted(census.releases, key=lambda item: (item.uploaded_at, item.version))
     if len({item.version for item in releases}) != len(releases) or any(
         item.package_id != report.package_id or item.repo_id is not None
-        or not coverage.time_range.start_at < item.uploaded_at <= observed
+        or item.uploaded_at > observed or (complete and item.uploaded_at <= window.start_at)
         or item.provenance.source != 'pypi_json' or item.provenance.source_url != source.source_url
         or item.provenance.retrieved_at != observed or item.provenance.available_at != observed
         or item.provenance.raw_record_ids != [census.raw_record_id]
@@ -82,9 +86,9 @@ def _release_visualization(data_dir: Path, session: AnalysisSession) -> dict | N
         start = add_calendar_months(cutoff_month, offset)
         end = add_calendar_months(start, 1)
         month = start[:7]
-        month_known = coverage.time_range.start_at <= start <= observed
-        months.append({'month': month, 'count': monthly[month] if month_known else None,
-                       'partial_month': month_known and observed < end})
+        month_complete = complete and window.start_at <= start <= observed
+        count = monthly[month] if month_complete else monthly.get(month) if not complete else None
+        months.append({'month': month, 'count': count, 'partial_month': start <= observed < end})
 
     annual = Counter(item.uploaded_at[:4] for item in releases)
     running_count = 0
@@ -96,14 +100,21 @@ def _release_visualization(data_dir: Path, session: AnalysisSession) -> dict | N
             cumulative.append({'period': year, 'count': running_count})
     if len(years) > 24:
         cumulative[0]['period'] = '≤ ' + cumulative[0]['period']
-    return {
+    chart = {
         'status': 'available', 'cutoff_at': cutoff, 'observed_at': observed,
+        'measurement_basis': 'complete_inventory' if complete else 'observed_inventory',
+        'dated_versions_observed': len(releases),
+        'issues': [issue[:120] for issue in census.issues[:8]],
         'coverage_status': coverage.status, 'source_scope': 'package',
         'monthly_counts': months, 'cumulative_counts': cumulative,
         'recent_releases': [{'version': item.version, 'uploaded_at': item.uploaded_at}
                             for item in reversed(releases[-20:])],
         'limitations': [value[:500] for value in census.limitations[:8]],
     }
+    if package.release_count is not None:
+        chart['versions_listed'] = package.release_count
+        chart['versions_without_usable_dates'] = package.release_count - len(releases)
+    return chart
 
 
 class AnalysisJobs:
@@ -246,7 +257,7 @@ class AnalysisJobs:
                         chart = _release_visualization(data_dir, session)
                         if chart is not None:
                             payload['visualization'] = {'release_activity': chart}
-                except (OSError, ValueError, OverflowError):
+                except Exception:
                     pass  # Missing or invalid display artifacts must not fail Quick Analysis.
                 # Preview is optional and uses only the validated Quick Analysis session.
                 try:

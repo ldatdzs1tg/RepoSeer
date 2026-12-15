@@ -350,10 +350,11 @@ td small { display: block; }
 #research-progress { margin: 8px 0; }
 #research-progress:empty { display: none; }
 #research-result > * + * { margin-top: 10px; }
-.research-finding { margin-top: 10px; padding: 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
-.research-finding > p:first-of-type { font-weight: 700; }
+.research-summary { padding: 8px 12px; background: var(--surface-muted); border-radius: 8px; }
+.research-topics .research-specialist { background: var(--surface); }
+.research-finding { margin-top: 8px; padding: 9px 0 2px; border-top: 1px solid var(--border); }
 .research-finding > details { margin-top: 8px; }
-.research-finding .finding-qualifier { margin-top: 6px; color: var(--warning); font-size: 12px; }
+.research-topics .finding-qualifier { margin-top: 6px; color: var(--warning); font-size: 12px; }
 .research-quote, .citation blockquote, #maintenance-status blockquote {
   margin: 6px 0; padding: 8px 12px; background: var(--surface-muted);
   border-left: 3px solid var(--primary-border); white-space: pre-wrap; overflow-wrap: anywhere;
