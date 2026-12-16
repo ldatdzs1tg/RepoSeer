@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from scripts.smoke_mvp_live import check_api
 from tests.integration.test_external_crawl_pipeline import HTML
 from tests.unit.processing.test_normalization import activity_raw, repository_raw
 
@@ -103,6 +104,20 @@ def test_current_collection_isolated_per_run_has_null_features_without_historica
     assert (paths[0].metadata_dir / 'collection_runs').is_dir()
     assert (paths[0].metadata_dir / 'analysis_bundle.json').is_file()
     assert (paths[0].features_dir / 'repository_package_snapshots/repository_package_snapshots.parquet').is_file()
+
+
+@pytest.mark.parametrize(('scenario', 'unmapped'), [('mapped', False), ('unmapped', True)])
+def test_smoke_checks_http_release_features_and_unmapped_state(acquisition, scenario, unmapped):
+    backend, _, _, options = acquisition
+    options['unmapped'] = unmapped
+    options['release_inventory'] = {'1.0': [{'upload_time_iso_8601': '2026-11-01T00:00:00Z'}]}
+    runtime = ApplicationOrchestrator(backend, clock=lambda: NOW)
+
+    result = check_api(runtime, {scenario: 'pypi:synthetic-demo'}, timeout=15)
+
+    assert result['browser_preflight']
+    assert result['scenarios'][scenario]['has_package_overview']
+    assert result['pass'], result
 
 
 def test_live_mapping_is_not_backdated_for_a_historical_cutoff(acquisition):

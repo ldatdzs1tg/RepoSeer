@@ -4,6 +4,7 @@ import pytest
 from scripts import prepare_release_inactivity as prepare
 
 from reposeer.features.release_inactivity import FEATURE_NAMES, compute_features
+from reposeer.modeling.identity_groups import IDENTITY_GROUP_COLUMN, IdentityGroups
 
 CUTOFF = "2022-12-31T23:59:59.999Z"
 
@@ -47,7 +48,12 @@ def test_bursts_invalid_versions_and_no_recent_release_are_handled():
 
 
 def test_latest_evaluation_cutoff_is_selected_without_target_peeking():
-    group = next(f"github:repository:{i}" for i in range(1, 100) if prepare.group_split(f"github:repository:{i}") == "test")
+    group = next(
+        repo for i in range(1, 100)
+        if prepare.group_split(
+            IdentityGroups([("pypi:example", repo := f"github:repository:{i}")]).group_for("pypi:example", repo)
+        ) == "test"
+    )
     rows = [{"package_id": "pypi:example", "repo_group_id": group, "cutoff_at": c,
         "horizon_end_at": prepare.add_calendar_months(c, 12), "recently_active_at_cutoff": True, "label": y}
         for c, y in (("2024-03-31T23:59:59.999Z", 1), ("2024-12-31T23:59:59.999Z", None))]
@@ -74,3 +80,127 @@ def test_window_verification_checks_version_sets_and_first_upload_times():
     assert prepare.agreed_window(history, payload, "2021-12-31T23:59:59.999Z", CUTOFF) is None
     payload["releases"]["1"][0]["upload_time_iso_8601"] = "2022-06-01T00:00:00.000500Z"
     assert prepare.agreed_window(history, payload, "2021-12-31T23:59:59.999Z", CUTOFF)[0]["available_at"] == "2022-06-01T00:00:00.001Z"
+
+
+def test_connected_group_selection_is_label_blind_and_uses_unselected_bridges():
+    def candidate(subject, repo, cutoff, active=True, label=None):
+        return {"package_id": f"pypi:{subject}", "repo_group_id": f"github:repository:{repo}",
+            "cutoff_at": cutoff, "horizon_end_at": prepare.add_calendar_months(cutoff, 12),
+            "recently_active_at_cutoff": active, "label": label}
+
+    for i in range(1, 100):
+        rows = [
+            candidate("early", i, "2024-03-31T23:59:59.999Z", label=0),
+            candidate("bridge", i, "2020-01-01T00:00:00.000Z", active=False),
+            candidate("bridge", i + 100, "2021-01-01T00:00:00.000Z", active=False),
+            candidate("late", i + 100, "2024-12-31T23:59:59.999Z", label=None),
+        ]
+        graph = IdentityGroups.from_rows(rows)
+        group = graph.group_for(rows[0]["package_id"], rows[0]["repo_group_id"])
+        if prepare.group_split(group) == "test":
+            break
+    else:
+        pytest.fail("could not find a deterministic test identity")
+    chosen, audit = prepare.select_cohort(rows)
+    assert [r["package_id"] for r in chosen] == ["pypi:late"]
+    assert chosen[0]["label"] is None
+    assert {r[IDENTITY_GROUP_COLUMN] for r in audit.values()} == {group}
+    assert {r["split"] for r in audit.values()} == {"test"}
+    assert [r["package_id"] for r in prepare.select_cohort(
+        [{**r, "label": 1} for r in reversed(rows)]
+    )[0]] == ["pypi:late"]
+    chosen, audit = prepare.select_cohort(rows, excluded_test_groups={group})
+    assert not chosen
+    assert audit[(rows[-1]["package_id"], rows[-1]["cutoff_at"])]["disposition"] == "prior_experiment_identity_excluded_from_test"
+
+
+def test_prior_experiment_reads_checked_identities_and_rejects_changed_inputs(tmp_path):
+    import json
+
+    import polars as pl
+
+    old = tmp_path / "old"
+    old.mkdir()
+    for i, split in enumerate(("train", "validation", "test"), 1):
+        pl.DataFrame({"package_id": [f"pypi:p{i}"], "repo_group_id": [f"github:repository:{i}"],
+            "label": [i % 2]}).write_parquet(old / f"{split}.parquet")
+    summary = {"target": prepare.labels.TARGET,
+        "artifact_sha256": {p.name: prepare.drive.file_digest(p) for p in old.iterdir()}}
+    (old / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
+    graph, exposed, hashes = prepare.prior_experiment_identities([old])
+    assert len(graph.group_ids) == len(exposed) == 3
+    assert len(hashes) == 4
+    (old / "test.parquet").write_bytes(b"modified")
+    with pytest.raises(ValueError, match="changed or is unchecked"):
+        prepare.prior_experiment_identities([old])
+
+
+def test_preparer_freezes_the_full_checked_mapping_graph(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    import polars as pl
+
+    from reposeer.modeling.identity_groups import IDENTITY_GROUPS_FILE
+
+    root, source, output = tmp_path / "review", tmp_path / "labels", tmp_path / "dataset"
+    root.mkdir()
+    source.mkdir()
+    for i in range(1, 100):
+        rows = [
+            {"package_id": "pypi:early", "repo_group_id": f"github:repository:{i}", "cutoff_at": "2024-03-31T23:59:59.999Z"},
+            {"package_id": "pypi:late", "repo_group_id": f"github:repository:{i+100}", "cutoff_at": "2024-12-31T23:59:59.999Z"},
+        ]
+        bridges = [
+            {"package_id": "pypi:bridge", "repo_group_id": f"github:repository:{i}", "cutoff_at": "2020-01-01T00:00:00.000Z"},
+            {"package_id": "pypi:bridge", "repo_group_id": f"github:repository:{i+100}", "cutoff_at": "2021-01-01T00:00:00.000Z"},
+        ]
+        graph = IdentityGroups.from_rows(rows + bridges)
+        group = graph.group_for(rows[0]["package_id"], rows[0]["repo_group_id"])
+        if prepare.group_split(group) == "test":
+            break
+    else:
+        pytest.fail("could not find a test component")
+    mappings = {(r["package_id"], r["cutoff_at"]): dict(r) for r in rows + bridges}
+    monkeypatch.setattr(prepare.base, "checked_inputs", lambda _: (mappings, {}, {}))
+    publisher = root / "publisher.json"
+    publisher.write_text(json.dumps({"info": {"name": "late"}}), encoding="utf-8")
+    publisher_sha = prepare.drive.file_digest(publisher)
+    for row in rows:
+        row.update(target=prepare.labels.TARGET, label=0, recently_active_at_cutoff=True,
+            horizon_end_at=prepare.add_calendar_months(row["cutoff_at"], 12),
+            label_available_at="2026-01-01T00:00:00.000Z",
+            publisher_source_path=str(publisher), publisher_sha256=publisher_sha)
+    label_path = source / "release-inactivity-labels.jsonl"
+    label_path.write_bytes(prepare.drive.jsonl(rows))
+    (source / "summary.json").write_text(json.dumps({"target": prepare.labels.TARGET,
+        "labels_sha256": prepare.drive.file_digest(label_path)}), encoding="utf-8")
+    (source / "input-manifest.json").write_text(json.dumps({"historical_response_sha256_by_path": {},
+        "sha256_by_path": {str(publisher): publisher_sha}}), encoding="utf-8")
+    registry = {"pypi:late": {"first_upload_at": "2019-01-01T00:00:00.000Z"}}
+    (root / "combined-model-registry.json").write_text(json.dumps({"packages": registry,
+        "packages_sha256": prepare.drive.digest(prepare.drive.canonical_json(registry))}), encoding="utf-8")
+    monkeypatch.setattr(prepare.labels, "histories", lambda *_: ({}, set()))
+    monkeypatch.setattr(prepare, "feature_record", lambda row, *_: {
+        **{name: 1.0 for name in FEATURE_NAMES}, **row, "release_feature_coverage": "lifetime",
+        "feature_schema": prepare.features.SCHEMA_VERSION,
+    })
+    args = SimpleNamespace(review_dir=root, labels_dir=source, output_dir=output, seed=42)
+    summary = prepare.run(args)
+    assert summary["prepared_rows"] == summary["splits"]["test"]["identity_groups"] == 1
+    assert summary["identity_grouping"] == graph.summary()
+    assert (output / IDENTITY_GROUPS_FILE).read_bytes() == graph.manifest_bytes()
+    frame = pl.read_parquet(output / "test.parquet")
+    assert frame["package_id"].to_list() == ["pypi:late"]
+    assert frame[IDENTITY_GROUP_COLUMN].to_list() == [group]
+
+    # An otherwise filtered mapping must not be able to poison the graph.
+    rows[0]["repo_group_id"] = "github:repository:9999"
+    rows[0]["recently_active_at_cutoff"] = False
+    label_path.write_bytes(prepare.drive.jsonl(rows))
+    (source / "summary.json").write_text(json.dumps({"target": prepare.labels.TARGET,
+        "labels_sha256": prepare.drive.file_digest(label_path)}), encoding="utf-8")
+    args.output_dir = tmp_path / "invalid"
+    with pytest.raises(ValueError, match="does not match the checked repository mapping"):
+        prepare.run(args)
+    assert not args.output_dir.exists()

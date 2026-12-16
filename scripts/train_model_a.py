@@ -9,15 +9,27 @@ from pathlib import Path
 
 import polars as pl
 from scripts.audit_model_a_splits import SPLITS, materialize_splits
+from scripts.build_identity_groups import (
+    checked_review_identity_groups,
+    merge_hashes,
+    prepared_identity_groups,
+)
 from scripts.run_d09_drive import digest, file_digest
+from tools.coordination._common import atomic_bytes
 
 from reposeer.collection.persistence import write_json_atomic
 from reposeer.contracts.identity import format_utc_timestamp
 from reposeer.features.builder import FEATURE_COLUMNS, FeatureBuilder
+from reposeer.modeling.identity_groups import (
+    IDENTITY_GROUP_COLUMN,
+    IDENTITY_GROUPS_FILE,
+    assert_identity_disjoint,
+)
 from reposeer.modeling.model_a import ModelA
 
 MIN_ROWS_PER_CLASS = 20
 MIN_REPO_GROUPS = 20
+MIN_IDENTITY_GROUPS = 20
 DEFAULT_WINDOWS = {
     "validation_start_at": "2022-01-01T00:00:00.000Z",
     "test_start_at": "2024-01-01T00:00:00.000Z",
@@ -33,6 +45,7 @@ def minimum_sample_deficits(audit: dict) -> dict[str, dict[str, int]]:
             "negative": max(0, MIN_ROWS_PER_CLASS - held_out["labels"]["0"]),
             "positive": max(0, MIN_ROWS_PER_CLASS - held_out["labels"]["1"]),
             "repo_groups": max(0, MIN_REPO_GROUPS - held_out["repo_groups"]),
+            "identity_groups": max(0, MIN_IDENTITY_GROUPS - held_out["identity_groups"]),
         }
     return deficits
 
@@ -130,6 +143,15 @@ def load_prepared(data_dir: Path) -> tuple[dict, list[dict], list[dict], dict[st
 
 def run(args, *, model_version: str = "0.1.0"):
     summary, universe, rows, checked_files = load_prepared(args.data_dir)
+    identity_review_dirs = getattr(args, "identity_review_dir", None) or ()
+    if not summary.get("identity_grouping") and not identity_review_dirs:
+        raise ValueError(
+            "legacy Model A sample needs --identity-review-dir or a newly assembled checked identity graph"
+        )
+    prepared_graph = prepared_identity_groups(args.data_dir, summary, universe, checked_files)
+    supplemental, mapping_sources = checked_review_identity_groups(identity_review_dirs)
+    merge_hashes(checked_files, mapping_sources)
+    graph = prepared_graph.union(supplemental)
     summary_path = args.data_dir / "summary.json"
     source_manifest_sha = summary["source_manifest_sha256"]
     now = format_utc_timestamp(datetime.now(UTC))
@@ -142,10 +164,14 @@ def run(args, *, model_version: str = "0.1.0"):
         "test_start_at": args.test_start_at,
         "test_end_at": args.test_end_at,
     }
-    sets, audit = materialize_splits(universe, rows, **plan)
+    sets, audit = materialize_splits(universe, rows, identity_groups=graph, **plan)
+    identity_sets = assert_identity_disjoint(sets, graph)
     args.output_dir.mkdir(parents=True, exist_ok=False)
     split_path = args.output_dir / "split-audit.json"
     write_json_atomic(split_path, audit)
+    atomic_bytes(args.output_dir / IDENTITY_GROUPS_FILE, graph.manifest_bytes(), immutable=True)
+    identity_sources = args.output_dir / "identity-source-manifest.json"
+    write_json_atomic(identity_sources, checked_files)
     failures = [
         split for split in SPLITS if not audit["splits"][split]["repo_group_disjoint"]["both_classes"]
     ]
@@ -161,10 +187,11 @@ def run(args, *, model_version: str = "0.1.0"):
                 split: audit["splits"][split]["repo_group_disjoint"]["labels"] for split in SPLITS
             },
             "minimum_sample_deficits": deficits,
+            "identity_grouping": graph.summary(),
             "reason": (
-                "Every repository-disjoint split requires both verified classes after temporal guards."
+                "Every identity-disjoint split requires both verified classes after temporal guards."
                 if failures
-                else f"Every split requires {MIN_ROWS_PER_CLASS} rows per class and {MIN_REPO_GROUPS} repositories."
+                else f"Every split requires {MIN_ROWS_PER_CLASS} rows per class and {MIN_IDENTITY_GROUPS} independent identity groups."
             ),
         }
         write_json_atomic(args.output_dir / "training-readiness.json", result)
@@ -193,8 +220,8 @@ def run(args, *, model_version: str = "0.1.0"):
         LogisticRegression(C=1.0, class_weight="balanced", max_iter=2000, random_state=42),
     )
     train, validation = sets["train"], sets["validation"]
-    group_sizes = Counter(row["repo_group_id"] for row in train)
-    weights = np.array([1 / group_sizes[row["repo_group_id"]] for row in train])
+    group_sizes = Counter(row[IDENTITY_GROUP_COLUMN] for row in train)
+    weights = np.array([1 / group_sizes[row[IDENTITY_GROUP_COLUMN]] for row in train])
     weights *= len(train) / weights.sum()
     pipeline.fit(
         matrix(train), [row["label"] for row in train], logisticregression__sample_weight=weights
@@ -203,7 +230,7 @@ def run(args, *, model_version: str = "0.1.0"):
     validation_counts = Counter(row["label"] for row in validation)
     if (
         min(validation_counts.values()) >= 10
-        and len({row["repo_group_id"] for row in validation}) >= 10
+        and len(identity_sets["validation"]) >= 10
     ):
         calibrator = LogisticRegression(C=1.0, max_iter=1000)
         calibrator.fit(
@@ -220,6 +247,10 @@ def run(args, *, model_version: str = "0.1.0"):
     group_counts = {split: len(groups) for split, groups in repo_groups.items()}
     shared_groups = {
         f"{first}/{second}": len(repo_groups[first] & repo_groups[second])
+        for first, second in combinations(SPLITS, 2)
+    }
+    shared_identities = {
+        f"{first}/{second}": len(identity_sets[first] & identity_sets[second])
         for first, second in combinations(SPLITS, 2)
     }
     # These predeclared sample gates block release of a tiny proof-of-concept model.
@@ -251,6 +282,8 @@ def run(args, *, model_version: str = "0.1.0"):
         "prepared_summary_sha256": checked_files[str(summary_path.resolve())],
         "source_manifest_sha256": source_manifest_sha,
         "split_audit_sha256": file_digest(split_path),
+        "identity_grouping": graph.summary(),
+        "identity_source_manifest_sha256": file_digest(identity_sources),
         "training_population": "strict independently reviewed subset of the frozen Drive cohort; conditional retrospective evaluation",
     }
     artifact_path = args.output_dir / "model-a.json"
@@ -293,6 +326,9 @@ def run(args, *, model_version: str = "0.1.0"):
         "metrics": reports,
         "repo_groups": group_counts,
         "shared_repo_groups": shared_groups,
+        "identity_groups": {split: len(groups) for split, groups in identity_sets.items()},
+        "shared_identity_groups": shared_identities,
+        "identity_grouping": graph.summary(),
         "unseen_repo_audit_status": audit["status"],
         "coverage": {
             "cohort_package_cutoffs": len(universe),
@@ -314,9 +350,13 @@ def main():
     )
     parser.add_argument("--model-version", default="0.1.0", help="Version recorded in the frozen model")
     parser.add_argument(
+        "--identity-review-dir", type=Path, action="append", default=[],
+        help="Add all verified mapping edges from a combined D09 review before splitting.",
+    )
+    parser.add_argument(
         "--require-minimum-sample",
         action="store_true",
-        help=f"Require {MIN_ROWS_PER_CLASS} verified rows per class and {MIN_REPO_GROUPS} repos per split",
+        help=f"Require {MIN_ROWS_PER_CLASS} verified rows per class and {MIN_IDENTITY_GROUPS} independent identity groups per split",
     )
     for key, value in DEFAULT_WINDOWS.items():
         parser.add_argument("--" + key.replace("_", "-"), default=value)

@@ -5,6 +5,7 @@ import base64
 import json
 import re
 import subprocess
+import time
 from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 from pathlib import Path
@@ -70,7 +71,7 @@ def github_json(http, folder: Path, key: str, route: str) -> tuple[dict | list, 
     return payload, receipt
 
 
-def checked_targets(path: Path, packages: list[str], maximum: int) -> list[dict]:
+def checked_targets(path: Path, packages: list[str], maximum: int | None = None) -> list[dict]:
     wanted = {canonical_package(name.removeprefix("pypi:")) for name in packages}
     selected = []
     keys = set()
@@ -305,12 +306,25 @@ def scan_target(http, args, target: dict, *, stop: Event | None = None) -> tuple
 def run(args) -> dict:
     targets = checked_targets(args.targets, args.package, args.max_targets)
     stop = Event()
+    quota_exhausted = Event()
+    max_rate_wait = getattr(args, "max_rate_wait_seconds", None)
+
+    def wait_for_quota(seconds):
+        if seconds > max_rate_wait:
+            quota_exhausted.set()
+            raise ValueError(f"GitHub rate limit requires a {seconds:.0f}s wait")
+        time.sleep(seconds)
 
     def scan(row):
         try:
             if args.use_gh:
                 return scan_target(None, args, row, stop=stop)
-            with HTTPClient(timeout=30, max_retries=1) as http:
+            if quota_exhausted.is_set():
+                raise ValueError("GitHub rate limit interrupted this batch")
+            with HTTPClient(
+                timeout=30, max_retries=1,
+                sleep=wait_for_quota if max_rate_wait is not None else None,
+            ) as http:
                 return scan_target(http, args, row, stop=stop)
         except (HTTPClientError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
             return {
@@ -374,6 +388,11 @@ def main() -> int:
     parser.add_argument("--max-documents", type=int, default=8)
     parser.add_argument("--max-revisions", type=int, default=4)
     parser.add_argument("--max-history-pages", type=int, default=3)
+    parser.add_argument(
+        "--max-rate-wait-seconds",
+        type=int,
+        help="Preserve receipts and report incomplete targets if GitHub requires a longer wait",
+    )
     parser.add_argument("--workers", type=int, default=3)
     args = parser.parse_args()
     if (
@@ -383,6 +402,8 @@ def main() -> int:
         or not 1 <= args.workers <= 6
     ):
         parser.error("expected positive scan budgets, 1–99 revisions, 1–20 pages and 1–6 workers")
+    if args.max_rate_wait_seconds is not None and args.max_rate_wait_seconds < 0:
+        parser.error("expected a non-negative rate wait limit")
     try:
         args.output_dir.mkdir(parents=True, exist_ok=True)
         with run_lock(args.output_dir):

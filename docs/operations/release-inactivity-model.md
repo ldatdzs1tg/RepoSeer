@@ -2,6 +2,13 @@
 
 This model estimates whether a recently active PyPI package will publish **no new version during the following 12 months**. It is a separate experiment from the confirmed-maintenance-cessation model.
 
+**Protocol update:** the original repository-only v1 experiment remains frozen
+and is development evidence, not a valid independent final test: a migrated
+package (`pypi:humanize`) appeared in both train and test. New preparation and
+training require the connected-identity v2 protocol described below. For a new
+untouched test, supply the earlier prepared datasets via `--prior-dataset`.
+The original v1 training results and feature-analysis artifacts are unchanged.
+
 - `1`: no new version during `(cutoff, cutoff + 12 months]`.
 - `0`: at least one new version during that window.
 - Unknown targets are excluded from fitting and evaluation.
@@ -58,9 +65,22 @@ Using these features requires dated records, adequate coverage, bot treatment, a
 
 ## Frozen split protocol
 
-Repository groups are assigned by a stable SHA256 hash and seed 42: 70% training, 15% validation, 15% test. A group can appear in only one split, including multiple packages sharing a repository. Assignment does not inspect the labels.
+Connected components of the bipartite graph of checked canonical package IDs
+and repository IDs are assigned by a stable SHA256 hash and seed 42:
+70% training, 15% validation, 15% test. A package migrating repositories,
+packages sharing one repository, and indirect links all belong to the same
+component. The graph uses all checked mappings before inspection of labels,
+feature availability or temporal eligibility. Its edge manifest and hash
+are frozen with the dataset. Assignment does not inspect labels.
 
-Each assigned group must also satisfy its chronological window:
+If earlier prepared datasets are supplied, only their checked package and
+repository identities are read; their historical edges extend the graph.
+All components exposed in a previous train, validation or test are excluded
+from the new test, including identities connected indirectly. Without this
+input, disjointness applies only to the new dataset and does not establish
+that its test has never been used before.
+
+Each assigned identity group must also satisfy its chronological window:
 
 | Split | Cutoffs | Outcome restriction |
 | --- | --- | --- |
@@ -68,7 +88,15 @@ Each assigned group must also satisfy its chronological window:
 | Validation | 2022–2023 | The entire outcome must end before 2024. |
 | Test | 2024 | The outcome is observed through the corresponding date in 2025. |
 
-Training retains qualifying repeated cutoffs, with inverse repository-size weights so one frequently observed repository does not dominate fitting. Validation and test use one latest eligible cutoff per repository. If multiple packages share that cutoff, a package-name hash breaks the tie. This selection happens before inspecting target values or feature availability; unavailable selected cases are excluded without searching for a more convenient target.
+Training retains qualifying repeated cutoffs, with inverse connected-group-size
+weights so one frequently observed identity does not dominate fitting.
+Validation and test use one latest eligible cutoff per connected identity
+group. If multiple packages share that cutoff, a package-name hash breaks
+the tie. This selection happens before inspecting target values or feature
+availability; unavailable selected cases are excluded without searching for
+a more convenient target. The trainer recomputes the identities from the
+frozen graph, rejects any split overlap or forged group assignment, verifies
+the time windows, and requires the declared protocol before fitting.
 
 This is why the training/evaluation row count is smaller than the total number of labels. `eligibility.jsonl` records the disposition of every input row. Repository assignment, time exclusions, repeated evaluation cutoffs, unknown targets and feature coverage are reported separately.
 
@@ -82,9 +110,9 @@ The full logistic model uses L2 regularization with `C=1`, a maximum of 3,000 op
 
 XGBoost uses shallow depth-3 trees, learning rate 0.05, a maximum of 500 trees, and 30-round early stopping. It can learn nonlinearities and interactions—for example, a given silence duration can mean different things for a weekly publisher and an annual publisher. Its benefit is measured against the same frozen data and evaluation protocol.
 
-Validation repositories are split again by a fixed hash into tuning and calibration subsets. Only tuning groups control early stopping, model selection and the alert threshold. The separate calibration groups fit sigmoid probability calibration. Selection minimizes calibrated tuning log loss. The chosen estimator and threshold are written to `selection-freeze.json` before final-test predictions are evaluated.
+Validation identity groups are split again by a fixed hash into tuning and calibration subsets. Only tuning groups control early stopping, model selection and the alert threshold. The separate calibration groups fit sigmoid probability calibration. Selection minimizes calibrated tuning log loss. The chosen estimator and threshold are written to `selection-freeze.json` before final-test predictions are evaluated.
 
-The report includes average precision (AP), ROC AUC, Brier score, log loss, accuracy, precision, recall and F1. Higher AP/AUC are better; lower Brier/log loss are better. The test report includes bootstrap intervals sampled at repository level because test has one case per repository. Comparisons against all predeclared baselines are reported, but final-test results do not choose the winner.
+The report includes average precision (AP), ROC AUC, Brier score, log loss, accuracy, precision, recall and F1. Higher AP/AUC are better; lower Brier/log loss are better. The test report includes bootstrap intervals sampled at connected identity-group level because test has one case per group. Comparisons against all predeclared baselines are reported, but final-test results do not choose the winner.
 
 ## Reading a feature's contribution
 
@@ -107,19 +135,21 @@ $env:UV_CACHE_DIR = 'E:\RepoSeer-Cache\uv'
 $env:UV_LINK_MODE = 'copy'
 uv pip install --python '.venv\Scripts\python.exe' -e '.[boosting]'
 
-$review = 'E:\RepoSeer-D09\all-members-review\20261115-165108-522'
+$review = (Get-Content 'E:\RepoSeer-D09\all-members-review\CURRENT.json' -Raw | ConvertFrom-Json).output_dir
 & .\.venv\Scripts\python.exe -m scripts.prepare_release_inactivity `
   --review-dir $review `
-  --labels-dir "$review\release-inactivity-v2-checked" `
-  --output-dir 'E:\RepoSeer-D09\release-inactivity-training\dataset-new'
+  --labels-dir "$review\release-inactivity-v2" `
+  --prior-dataset 'E:\RepoSeer-D09\release-inactivity-training\dataset-v1' `
+  --prior-dataset 'E:\RepoSeer-D09\release-inactivity-training\dataset-v2' `
+  --output-dir 'E:\RepoSeer-D09\release-inactivity-training\dataset-v3'
 
 & .\.venv\Scripts\python.exe -m scripts.train_release_inactivity `
-  --data-dir 'E:\RepoSeer-D09\release-inactivity-training\dataset-new' `
-  --output-dir 'E:\RepoSeer-D09\release-inactivity-training\run-new' `
+  --data-dir 'E:\RepoSeer-D09\release-inactivity-training\dataset-v3' `
+  --output-dir 'E:\RepoSeer-D09\release-inactivity-training\run-v3' `
   --with-xgboost
 ```
 
-Use fresh output directories. The prepared data, protocol and source hashes are checked before training. Frozen model artifacts have their own release-inactivity format and target identifier; they are not drop-in cessation Model A artifacts. No model is automatically deployed.
+Use fresh output directories. The prepared data, identity graph, protocol and source hashes are checked before training. The current trainer rejects legacy v1 split datasets rather than silently reusing their evaluation. See the [identity split protocol](identity-split-protocol.md) for the audit and provenance rules. Frozen model artifacts have their own release-inactivity format and target identifier; they are not drop-in cessation Model A artifacts. No model is automatically deployed.
 
 The shared prepared dataset includes a `source-evidence.zip` containing each retained input revision under its SHA256. The trainer detects that archive automatically, allowing another teammate to verify and fit from the prepared Parquet files without recreating the coordinator's E: or D: paths. `--source-archive` can specify another location explicitly. The artifact package includes the numerical library versions used for this run.
 

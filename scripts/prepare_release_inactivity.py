@@ -11,6 +11,7 @@ import polars as pl
 from scripts import label_d09_release_inactivity as labels
 from scripts import propose_d09_labels as base
 from scripts import run_d09_drive as drive
+from scripts.build_identity_groups import merge_hashes
 from scripts.collect_d09_pilot import provider_time
 from scripts.prepare_d09_model_a import checked_release_census
 from scripts.train_model_a import DEFAULT_WINDOWS
@@ -25,12 +26,18 @@ from reposeer.contracts.identity import (
     parse_repo_id,
 )
 from reposeer.features import release_inactivity as features
+from reposeer.modeling.identity_groups import (
+    IDENTITY_GROUP_COLUMN,
+    IDENTITY_GROUPS_FILE,
+    IdentityGroups,
+)
 
-PROTOCOL_VERSION = "release-inactivity-group-time-v1"
+PROTOCOL_VERSION = "release-inactivity-identity-group-time-v2"
+LEGACY_PROTOCOL_VERSION = "release-inactivity-group-time-v1"
 
 
-def group_split(repo, seed=42):
-    bucket = int(hashlib.sha256(f"release-inactivity-fold-v1:{seed}:{repo}".encode()).hexdigest()[:16], 16) % 10000
+def group_split(identity_group, seed=42):
+    bucket = int(hashlib.sha256(f"release-inactivity-fold-v2:{seed}:{identity_group}".encode()).hexdigest()[:16], 16) % 10000
     return "train" if bucket < 7000 else "validation" if bucket < 8500 else "test"
 
 
@@ -43,36 +50,87 @@ def temporal_eligibility(row, split):
     return DEFAULT_WINDOWS["test_start_at"] <= c < DEFAULT_WINDOWS["test_end_at"]
 
 
-def select_cohort(rows, seed=42):
+def select_cohort(rows, seed=42, *, identity_groups=None, excluded_test_groups=()):
     """Group assignment and evaluation-cutoff selection do not inspect target values."""
+    rows = list(rows)
+    graph = IdentityGroups.from_rows(rows)
+    if identity_groups is not None:
+        graph = graph.union(identity_groups)
+    excluded_test_groups = set(excluded_test_groups)
+    if not excluded_test_groups <= graph.group_ids:
+        raise ValueError("excluded test identity groups are absent from the checked graph")
     audit, candidates, latest = {}, [], {}
     for row in rows:
         key = row["package_id"], row["cutoff_at"]
         if key in audit:
             raise ValueError("duplicate package-cutoff")
-        split = group_split(row["repo_group_id"], seed)
+        group = graph.group_for(row["package_id"], row["repo_group_id"])
+        split = group_split(group, seed)
         reason = "candidate"
         if row["recently_active_at_cutoff"] is not True:
             reason = "not_verified_recently_active"
         elif not temporal_eligibility(row, split):
             reason = "outside_assigned_fold_or_overlapping_horizon"
+        elif split == "test" and group in excluded_test_groups:
+            reason = "prior_experiment_identity_excluded_from_test"
         else:
             candidates.append(row)
             if split != "train":
                 rank = row["cutoff_at"], hashlib.sha256(row["package_id"].encode()).hexdigest()
-                group = row["repo_group_id"]
                 if group not in latest or rank > latest[group][0]:
                     latest[group] = rank, key
-        audit[key] = {"package_id": key[0], "cutoff_at": key[1], "repo_group_id": row["repo_group_id"], "split": split, "disposition": reason}
+        audit[key] = {"package_id": key[0], "cutoff_at": key[1], "repo_group_id": row["repo_group_id"],
+            IDENTITY_GROUP_COLUMN: group, "split": split, "disposition": reason}
     selected = []
     for row in candidates:
-        key, group = (row["package_id"], row["cutoff_at"]), row["repo_group_id"]
+        key = row["package_id"], row["cutoff_at"]
+        group = audit[key][IDENTITY_GROUP_COLUMN]
         split = audit[key]["split"]
         if split != "train" and latest[group][1] != key:
             audit[key]["disposition"] = "older_or_duplicate_evaluation_case"
         else:
             selected.append(row)
     return selected, audit
+
+
+def prior_experiment_identities(directories):
+    """Read only identities from checked earlier splits, never their features/labels.
+
+    Prior model development or evaluation exposes the whole connected identity.
+    Include its historical edges in the graph and keep it out of the new test.
+    """
+    graphs, exposed, hashes = [], set(), {}
+    for directory in directories:
+        root = directory.resolve()
+        summary_path = root / "summary.json"
+        summary = base.json_file(summary_path)
+        if summary["target"] != labels.TARGET:
+            raise ValueError("prior dataset has a different target")
+        current_hashes = {str(summary_path): drive.file_digest(summary_path)}
+        prior_rows = []
+        for split in ("train", "validation", "test"):
+            name = f"{split}.parquet"
+            path = root / name
+            sha = drive.file_digest(path)
+            if sha != summary["artifact_sha256"].get(name):
+                raise ValueError("prior split artifact changed or is unchecked")
+            current_hashes[str(path)] = sha
+            prior_rows.extend(pl.read_parquet(path, columns=["package_id", "repo_group_id"]).to_dicts())
+        prior = IdentityGroups.from_rows(prior_rows)
+        exposed.update(prior.edges)
+        if IDENTITY_GROUPS_FILE in summary["artifact_sha256"]:
+            path = root / IDENTITY_GROUPS_FILE
+            sha = drive.file_digest(path)
+            if sha != summary["artifact_sha256"][IDENTITY_GROUPS_FILE]:
+                raise ValueError("prior identity graph changed")
+            frozen = IdentityGroups.from_manifest(base.json_file(path))
+            if not frozen.contains(prior):
+                raise ValueError("prior identity graph omits a fitted/evaluated mapping")
+            prior = frozen
+            current_hashes[str(path)] = sha
+        graphs.append(prior)
+        merge_hashes(hashes, current_hashes)
+    return IdentityGroups().union(*graphs), exposed, hashes
 
 
 def agreed_window(history, payload, start, end):
@@ -152,12 +210,24 @@ def run(args):
     registry = base.json_file(registry_path)
     if drive.digest(drive.canonical_json(registry["packages"])) != registry["packages_sha256"]:
         raise ValueError("frozen registry checksum differs")
-    chosen, audit = select_cohort(rows, args.seed)
-    grouped = defaultdict(list)
-    for row in chosen:
+    # Validate every mapping, including inactive, unknown and discarded rows,
+    # before it is allowed to influence connectivity or split assignment.
+    for row in rows:
         key = row["package_id"], row["cutoff_at"]
         if key not in mappings or mappings[key]["repo_group_id"] != row["repo_group_id"]:
             raise ValueError("outcome does not match the checked repository mapping")
+    prior_graph, exposed, prior_hashes = prior_experiment_identities(
+        getattr(args, "prior_dataset", None) or ()
+    )
+    merge_hashes(hashes, prior_hashes)
+    graph = IdentityGroups.from_rows(mappings.values()).union(prior_graph)
+    excluded_test_groups = {graph.group_for(*edge) for edge in exposed}
+    chosen, audit = select_cohort(
+        rows, args.seed, identity_groups=graph, excluded_test_groups=excluded_test_groups,
+    )
+    grouped = defaultdict(list)
+    for row in chosen:
+        key = row["package_id"], row["cutoff_at"]
         if row["label"] is None:
             audit[key]["disposition"] = "target_unknown"
         elif checked_timestamp(row["label_available_at"]) > now or row["horizon_end_at"] > now:
@@ -186,6 +256,7 @@ def run(args):
                 audit[key]["disposition"] = "precutoff_release_window_unverified"
             else:
                 record["split"] = audit[key]["split"]
+                record[IDENTITY_GROUP_COLUMN] = audit[key][IDENTITY_GROUP_COLUMN]
                 prepared.append(record)
                 audit[key]["disposition"] = "included"
         if number % 200 == 0:
@@ -194,7 +265,7 @@ def run(args):
         raise ValueError("no feature rows qualified")
     output.mkdir(parents=True)
     df = pl.DataFrame(prepared).with_columns([pl.col(name).cast(pl.Float64) for name in features.FEATURE_NAMES])
-    df = df.sort("split", "repo_group_id", "cutoff_at", "package_id")
+    df = df.sort("split", IDENTITY_GROUP_COLUMN, "repo_group_id", "cutoff_at", "package_id")
     df.write_parquet(output / "features.parquet")
     counts = {}
     for split in ("train", "validation", "test"):
@@ -202,19 +273,27 @@ def run(args):
         subset.write_parquet(output / f"{split}.parquet")
         classes = Counter(subset["label"].to_list())
         counts[split] = {"rows": subset.height, "repo_groups": subset["repo_group_id"].n_unique(),
+            "identity_groups": subset[IDENTITY_GROUP_COLUMN].n_unique(),
             "labels": {str(label): classes[label] for label in (0, 1)}}
     protocol = {"version": PROTOCOL_VERSION, "target": labels.TARGET, "seed": args.seed,
-        "group_allocation": "SHA256 of repository ID and seed; 70% train / 15% validation / 15% test",
+        "identity_grouping": graph.summary(),
+        "excluded_test_identity_groups": sorted(excluded_test_groups),
+        "prior_experiment_filter_applied": bool(getattr(args, "prior_dataset", None)),
+        "evaluation_as_of": now,
+        "group_allocation": "SHA256 of connected package/repository identity group and seed; 70% train / 15% validation / 15% test",
         "temporal_windows": DEFAULT_WINDOWS, "horizon_purge": "train horizon < validation start; validation horizon < test start",
-        "training_rows": "all qualifying cutoffs in assigned training groups; inverse repository-size fit weights",
-        "evaluation_rows": "latest eligible cutoff per repository, package tie broken by name hash; selected before viewing target values or feature availability",
+        "training_rows": "all qualifying cutoffs in assigned training identity groups; inverse identity-group-size fit weights",
+        "evaluation_rows": "latest eligible cutoff per identity group, package tie broken by name hash; selected before viewing target values or feature availability",
         "population": "verified recently active packages in available collected checkpoints",
         "purpose": "retrospective_analysis", "prospective_accuracy_claim_supported": False}
     atomic_bytes(output / "protocol.json", drive.canonical_json(protocol))
+    atomic_bytes(output / IDENTITY_GROUPS_FILE, graph.manifest_bytes())
     atomic_bytes(output / "feature-spec.json", drive.canonical_json({"schema": features.SCHEMA_VERSION,
         "features": [{"name": n, "transform": t, "definition": d, "unit": u, "hypothesis": h} for n, t, d, u, h in features.FEATURE_SPECS]}))
     atomic_bytes(output / "eligibility.jsonl", drive.jsonl(audit.values()))
-    for path in (label_path, source / "summary.json", source / "input-manifest.json", registry_path, Path(__file__), Path(features.__file__)):
+    import reposeer.modeling.identity_groups as grouping
+
+    for path in (label_path, source / "summary.json", source / "input-manifest.json", registry_path, Path(__file__), Path(features.__file__), Path(grouping.__file__)):
         hashes[str(path.resolve())] = drive.file_digest(path)
     hashes.update({str(path): sha for sha, path in files.items()})
     atomic_bytes(output / "source-manifest.json", drive.canonical_json(hashes))
@@ -223,6 +302,8 @@ def run(args):
         "splits": counts, "dispositions": dict(Counter(r["disposition"] for r in audit.values())),
         "feature_coverage": dict(Counter(r["release_feature_coverage"] for r in prepared)),
         "features": list(features.FEATURE_NAMES), "github_activity_features_used": False,
+        "identity_grouping": graph.summary(),
+        "prior_experiment_identity_groups_excluded_from_test": len(excluded_test_groups),
         "purpose": "retrospective_analysis", "prospective_accuracy_claim_supported": False,
         "artifact_sha256": {p.name: drive.file_digest(p) for p in output.iterdir() if p.is_file()}}
     atomic_bytes(output / "summary.json", drive.canonical_json(result))
@@ -235,6 +316,8 @@ def main():
     parser.add_argument("--labels-dir", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--prior-dataset", type=Path, action="append", default=[],
+        help="Earlier fitted/evaluated dataset; keep its connected identities out of the new test.")
     print(json.dumps(run(parser.parse_args()), indent=2))
     return 0
 
