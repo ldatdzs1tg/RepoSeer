@@ -138,10 +138,13 @@ def validate_splits(sets, protocol, graph: IdentityGroups):
                 raise ValueError("outcome horizon or label is not valid at the evaluation decision")
 
 
-def fit_models(sets, output, *, seed=42, with_xgboost=False):
+def fit_models(sets, output, *, seed=42, with_xgboost=False, train_weights=None):
     matrices = {s: raw_matrix(rows) for s, rows in sets.items()}
     train_y = np.array([r["label"] for r in sets["train"]])
-    weights = repository_weights(sets["train"], group_key=IDENTITY_GROUP_COLUMN)
+    weights = (repository_weights(sets["train"], group_key=IDENTITY_GROUP_COLUMN)
+               if train_weights is None else np.asarray(train_weights, dtype=float))
+    if weights.shape != train_y.shape or not np.isfinite(weights).all() or np.any(weights <= 0):
+        raise ValueError("invalid training sample weights")
     imputer = SimpleImputer(strategy="median", add_indicator=True, keep_empty_features=True)
     imputed = imputer.fit_transform(log_transform(matrices["train"]))
     scaler = StandardScaler().fit(imputed)

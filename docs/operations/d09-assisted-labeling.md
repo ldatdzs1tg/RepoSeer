@@ -36,7 +36,14 @@ Review verified cessation cases to improve positive recall, alongside ordinary m
 
 An evidence-reading language model can extract the package being discussed, maintainer authority, announcement date, effective date, scheduling, migration, and exact supporting spans. A pretrained model can begin with instructions and a few reviewed examples; fine-tuning is optional. Ground the extraction in retained full source revisions, not just keyword snippets. Validate citations, timestamps, package identity, coverage, and conflicts deterministically. Missing facts require abstention.
 
-This optional language-model stage is not implemented by the offline proposer, and that command makes no paid API calls. Its usefulness and error rate must be checked on the independently reviewed reference set. Agreement between two models alone does not establish correctness.
+The offline proposer still makes no paid API calls. The separate
+`scripts.triage_d09_evidence` and `scripts.review_d09_evidence_llm` commands now
+assemble checked evidence packets and validate supplied or explicitly requested
+live structured reviews. They require exact quotations, distinguish excerpts
+from full primary sources, and do not create outcome approvals. See the
+[evidence-growth and auxiliary-model workflow](d09-evidence-growth-and-auxiliary.md).
+Its usefulness and error rate must be checked on the independently reviewed
+reference set. Agreement between two models alone does not establish correctness.
 
 After audit, a versioned silver-label policy can admit validated automatic labels into an experimental training set. Keep gold and silver provenance separate, and compare gold-only fitting against gold-plus-silver fitting using independently verified validation and test outcomes. Current strict preparation/training requires formal `OutcomeReview` approvals; these draft files do not bypass it. Any silver training mode must be explicit and retain the same time and repository separation.
 
