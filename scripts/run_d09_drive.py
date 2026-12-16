@@ -15,7 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import polars as pl
-from scripts.audit_model_a_splits import audit_splits
+from scripts.audit_model_a_splits import attach_verified_mapping, audit_splits
 from scripts.build_d09_reviewed import write_reviewed_run
 from scripts.collect_d09_batch import (
     CUTOFFS,
@@ -490,7 +490,20 @@ def reviewed_batch(
 def audit_run(output: Path, reviewed: list[Path], observation_end: str) -> dict:
     def universe():
         for directory in reviewed:
-            yield from json.loads((directory / "eligibility.json").read_bytes())
+            verification = directory.parent.parent / "verification"
+            receipt = json.loads((verification / "summary.json").read_bytes())
+            if not stored_source_matches(verification, receipt):
+                raise ValueError("verified mapping evidence changed before split audit")
+            mappings = {}
+            for row in parse_rows((verification / receipt["path"]).read_bytes()):
+                if row["status"] == "mapping_sources_matched":
+                    key = row["package_id"], row["cutoff_at"]
+                    if key in mappings and mappings[key]["repo_group_id"] != row["repo_group_id"]:
+                        raise ValueError("conflicting verified mappings in split audit")
+                    mappings[key] = row
+            for row in json.loads((directory / "eligibility.json").read_bytes()):
+                key = row["package_id"], row["cutoff_at"]
+                yield attach_verified_mapping(row, mappings.get(key, {}))
 
     def strict():
         for directory in reviewed:

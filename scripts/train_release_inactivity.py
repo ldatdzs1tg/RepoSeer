@@ -13,6 +13,7 @@ import numpy as np
 import polars as pl
 from scripts import propose_d09_labels as base
 from scripts import run_d09_drive as drive
+from scripts.prepare_release_inactivity import PROTOCOL_VERSION, group_split
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
@@ -25,8 +26,14 @@ from sklearn.metrics import (
 from sklearn.preprocessing import StandardScaler
 from tools.coordination._common import atomic_bytes
 
-from reposeer.contracts.identity import format_utc_timestamp
+from reposeer.contracts.identity import add_calendar_months, checked_timestamp, format_utc_timestamp
 from reposeer.features import release_inactivity as features
+from reposeer.modeling.identity_groups import (
+    IDENTITY_GROUP_COLUMN,
+    IDENTITY_GROUPS_FILE,
+    IdentityGroups,
+    assert_identity_disjoint,
+)
 from reposeer.modeling.release_inactivity import (
     FORMAT,
     TARGET,
@@ -48,14 +55,15 @@ def scores(y, probabilities, *, threshold=0.5, weights=None):
         "precision": float(precision), "recall": float(recall), "f1": float(f1), "threshold": float(threshold)}
 
 
-def repository_weights(rows):
-    sizes = Counter(r["repo_group_id"] for r in rows)
-    weights = np.array([1 / sizes[r["repo_group_id"]] for r in rows])
+def repository_weights(rows, *, group_key="repo_group_id"):
+    """The legacy default is retained for replaying frozen v1 analyses."""
+    sizes = Counter(r[group_key] for r in rows)
+    weights = np.array([1 / sizes[r[group_key]] for r in rows])
     return weights * len(weights) / weights.sum()
 
 
-def calibration_role(repo, seed):
-    return int(hashlib.sha256(f"release-inactivity-calibration:{seed}:{repo}".encode()).hexdigest()[:16], 16) % 2
+def calibration_role(group, seed):
+    return int(hashlib.sha256(f"release-inactivity-calibration:{seed}:{group}".encode()).hexdigest()[:16], 16) % 2
 
 
 def verify_source_manifest(manifest, archive_path=None):
@@ -74,34 +82,66 @@ def verify_source_manifest(manifest, archive_path=None):
                 raise ValueError("source archive checksum differs")
 
 
-def validate_splits(sets, protocol):
-    groups = {}
+def validate_splits(sets, protocol, graph: IdentityGroups):
+    if protocol.get("version") != PROTOCOL_VERSION:
+        raise ValueError("rebuild the dataset with the connected-identity split protocol before training")
+    if protocol.get("target") != TARGET:
+        raise ValueError("split protocol has a different target")
+    if protocol.get("identity_grouping") != graph.summary():
+        raise ValueError("split protocol does not match the frozen identity graph")
+    if set(sets) != {"train", "validation", "test"}:
+        raise ValueError("expected train, validation and test splits")
+    groups = assert_identity_disjoint(sets, graph)
     windows = protocol["temporal_windows"]
+    if not checked_timestamp(windows["validation_start_at"]) < checked_timestamp(windows["test_start_at"]) < checked_timestamp(windows["test_end_at"]):
+        raise ValueError("split windows are out of order")
+    evaluation_as_of = checked_timestamp(protocol["evaluation_as_of"])
+    if windows["test_end_at"] > evaluation_as_of:
+        raise ValueError("test window has not completed")
+    if type(protocol["seed"]) is not int:
+        raise ValueError("invalid group allocation seed")
+    excluded = protocol.get("excluded_test_identity_groups", [])
+    if (not isinstance(excluded, list) or any(not isinstance(group, str) for group in excluded)
+            or excluded != sorted(set(excluded)) or not set(excluded) <= graph.group_ids):
+        raise ValueError("invalid previously exposed identity groups")
+    if groups["test"] & set(excluded):
+        raise ValueError("previously exposed identity appears in the new test")
+    seen = set()
     for split, rows in sets.items():
+        for row in rows:
+            if type(row["label"]) is not int or row["label"] not in (0, 1):
+                raise ValueError("invalid release-inactivity label")
         classes = Counter(r["label"] for r in rows)
         if min(classes.get(0, 0), classes.get(1, 0)) < 20:
             raise ValueError(f"{split} needs at least 20 rows per class")
-        groups[split] = {r["repo_group_id"] for r in rows}
+        if len(groups[split]) < 20:
+            raise ValueError(f"{split} needs at least 20 independent identity groups")
         if split != "train" and len(groups[split]) != len(rows):
-            raise ValueError("evaluation must contain one row per repository")
+            raise ValueError("evaluation must contain one row per connected identity group")
         for row in rows:
-            c, h = row["cutoff_at"], row["horizon_end_at"]
+            c, h = checked_timestamp(row["cutoff_at"]), checked_timestamp(row["horizon_end_at"])
+            key = row["package_id"], c
+            if key in seen:
+                raise ValueError("duplicate package-cutoff in prepared splits")
+            seen.add(key)
             if row["target"] != TARGET or row["split"] != split:
                 raise ValueError("unexpected target or split")
+            if group_split(row[IDENTITY_GROUP_COLUMN], protocol["seed"]) != split:
+                raise ValueError("row is outside its frozen identity-group allocation")
             if split == "train" and not (c < windows["validation_start_at"] and h < windows["validation_start_at"]):
                 raise ValueError("training horizon overlaps validation")
             if split == "validation" and not (windows["validation_start_at"] <= c < windows["test_start_at"] and h < windows["test_start_at"]):
                 raise ValueError("validation horizon overlaps test")
             if split == "test" and not windows["test_start_at"] <= c < windows["test_end_at"]:
                 raise ValueError("test cutoff lies outside its window")
-    if groups["train"] & groups["validation"] or groups["train"] & groups["test"] or groups["validation"] & groups["test"]:
-        raise ValueError("repository leakage across splits")
+            if h != add_calendar_months(c, 12) or h > evaluation_as_of or checked_timestamp(row["label_available_at"]) > evaluation_as_of:
+                raise ValueError("outcome horizon or label is not valid at the evaluation decision")
 
 
 def fit_models(sets, output, *, seed=42, with_xgboost=False):
     matrices = {s: raw_matrix(rows) for s, rows in sets.items()}
     train_y = np.array([r["label"] for r in sets["train"]])
-    weights = repository_weights(sets["train"])
+    weights = repository_weights(sets["train"], group_key=IDENTITY_GROUP_COLUMN)
     imputer = SimpleImputer(strategy="median", add_indicator=True, keep_empty_features=True)
     imputed = imputer.fit_transform(log_transform(matrices["train"]))
     scaler = StandardScaler().fit(imputed)
@@ -127,7 +167,7 @@ def fit_models(sets, output, *, seed=42, with_xgboost=False):
         estimator.fit(scaled[:, columns], train_y, sample_weight=weights)
         register(name, {"kind": "logistic", "columns": columns, "weights": estimator.coef_[0].tolist(),
             "intercept": float(estimator.intercept_[0]), "C": 1.0, "penalty": "l2"})
-    tune = np.array([calibration_role(r["repo_group_id"], seed) == 0 for r in sets["validation"]])
+    tune = np.array([calibration_role(r[IDENTITY_GROUP_COLUMN], seed) == 0 for r in sets["validation"]])
     calibrate = ~tune
     validation_y = np.array([r["label"] for r in sets["validation"]])
     for name, mask in (("tuning", tune), ("calibration", calibrate)):
@@ -190,6 +230,13 @@ def run(args):
     summary = base.json_file(source / "summary.json")
     if summary["target"] != TARGET or summary["feature_schema"] != features.SCHEMA_VERSION:
         raise ValueError("dataset target or feature schema differs")
+    protocol = base.json_file(source / "protocol.json")
+    if protocol.get("version") != PROTOCOL_VERSION:
+        raise ValueError("rebuild the dataset with the connected-identity split protocol before training")
+    required = {"train.parquet", "validation.parquet", "test.parquet", "protocol.json",
+        IDENTITY_GROUPS_FILE, "source-manifest.json"}
+    if not required <= summary["artifact_sha256"].keys():
+        raise ValueError("prepared dataset is missing checked split or identity artifacts")
     for name, sha in summary["artifact_sha256"].items():
         if drive.file_digest(source / name) != sha:
             raise ValueError("prepared dataset artifact changed")
@@ -198,15 +245,25 @@ def run(args):
         archive_path = source / "source-evidence.zip"
     verify_source_manifest(base.json_file(source / "source-manifest.json"), archive_path)
     sets = {s: pl.read_parquet(source / f"{s}.parquet").to_dicts() for s in ("train", "validation", "test")}
-    protocol = base.json_file(source / "protocol.json")
-    validate_splits(sets, protocol)
+    graph = IdentityGroups.from_manifest(base.json_file(source / IDENTITY_GROUPS_FILE))
+    if summary.get("identity_grouping") != graph.summary():
+        raise ValueError("prepared summary differs from the frozen identity graph")
+    validate_splits(sets, protocol, graph)
+    if args.seed != protocol["seed"]:
+        raise ValueError("training seed differs from the frozen split protocol")
+    for split, rows in sets.items():
+        counts = {"rows": len(rows), "repo_groups": len({r["repo_group_id"] for r in rows}),
+            "identity_groups": len({r[IDENTITY_GROUP_COLUMN] for r in rows}),
+            "labels": {str(label): sum(r["label"] == label for r in rows) for label in (0, 1)}}
+        if counts != summary["splits"][split]:
+            raise ValueError("split counts differ from the prepared dataset summary")
     output.mkdir(parents=True)
     # The model list, feature list, split plan and selection criterion are
     # recorded before any fitting or test evaluation.
     plan = {"target": TARGET, "features": list(features.FEATURE_NAMES), "seed": args.seed,
         "models": ["train_prevalence", "recency_90d_rule", "recency_only_logistic", "logistic_regression"] + (["xgboost"] if args.with_xgboost else []),
         "selection": "minimum calibrated log loss on validation tuning groups",
-        "calibration": "separate validation repository groups", "test_usage": "single final evaluation after selection freezes",
+        "calibration": "separate validation identity groups", "test_usage": "single final evaluation after selection freezes",
         "dataset_summary_sha256": drive.file_digest(source / "summary.json"), "protocol": protocol,
         "implementation_sha256": drive.file_digest(Path(__file__))}
     atomic_bytes(output / "experiment-plan.json", drive.canonical_json(plan))
@@ -246,10 +303,11 @@ def run(args):
             frozen = ReleaseInactivityModel.load(output / f"{name}.json").predict_matrix(matrices[split])
             if not np.allclose(values, frozen, atol=1e-9):
                 raise ValueError("serialized model predictions differ")
-            weights = repository_weights(rows) if split == "train" else None
+            weights = repository_weights(rows, group_key=IDENTITY_GROUP_COLUMN) if split == "train" else None
             reports[name][split] = scores([r["label"] for r in rows], values, weights=weights)
             if split == "test":
                 predictions.extend({"model": name, "package_id": r["package_id"], "repo_group_id": r["repo_group_id"],
+                    IDENTITY_GROUP_COLUMN: r[IDENTITY_GROUP_COLUMN],
                     "cutoff_at": r["cutoff_at"], "label": r["label"], "probability": float(p)} for r, p in zip(rows, values, strict=True))
     test_y = np.array([r["label"] for r in sets["test"]])
     test_p = chosen.predict_matrix(matrices["test"])
@@ -266,6 +324,7 @@ def run(args):
     atomic_bytes(output / "sample-prediction.json", drive.canonical_json(chosen.predict(sample)))
     atomic_bytes(output / "test-predictions.jsonl", drive.jsonl(predictions))
     result = {"status": "trained", "target": TARGET, "selected_model": winner,
+        "identity_grouping": graph.summary(),
         "dataset_splits": summary["splits"], "validation_tuning_rows": int(tune.sum()), "validation_calibration_rows": int(calibrate.sum()),
         "validation_selection_metrics": validation_scores, "metrics_at_threshold_0_5": reports,
         "selected_threshold_test_metrics": selected_threshold_metrics, "selected_test_bootstrap_95_intervals": intervals,
@@ -274,7 +333,7 @@ def run(args):
     atomic_bytes(output / "metrics.json", drive.canonical_json(result))
     lines = ["# Release-inactivity model results", "", f"Selected using validation: **{winner}**.", "",
         "Target: no new PyPI version in the following 12 months, among packages with a release in the preceding year.",
-        "Repository-disjoint chronological evaluation; training and validation outcome horizons are purged before the next period. Evaluation uses one latest eligible case per repository.", "",
+        "Connected-identity-disjoint chronological evaluation; training and validation outcome horizons are purged before the next period. Evaluation uses one latest eligible case per identity group.", "",
         "| Model | Test AP | Test ROC AUC | Test Brier | Test log loss |", "| --- | ---: | ---: | ---: | ---: |"]
     for name, values in reports.items():
         s = values["test"]
