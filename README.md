@@ -821,6 +821,9 @@ approved compatible artifact. A release-inactivity artifact targets lack of PyPI
 releases. Model A targets confirmed maintenance cessation. These outputs require
 separate inference policies and release approval.
 
+The [frozen release-inactivity model](models/release-inactivity-broad-v1/)
+includes the XGBoost booster, verified test metrics, and an offline inference example.
+
 The standalone [`frontend/`](frontend/README.md) runs separately from
 `reposeer demo-api`. It communicates only through HTTP, so its layout or framework
 can be replaced without changing the orchestrator. It supports package/GitHub
