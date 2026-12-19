@@ -8,8 +8,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=mvp-integration-20261213">
-  <script type="module" src="app.js?v=mvp-integration-20261213"></script>
+  <link rel="stylesheet" href="styles.css?v=cached-replay">
+  <script type="module" src="app.js?v=cached-package-replay"></script>
 </head>
 <body>
   <div class="ambient-bg" aria-hidden="true">
@@ -82,7 +82,7 @@
         <span class="current" id="breadcrumb-current">Repository analysis</span>
       </div>
       <div class="topbar-actions">
-        <span class="connection" id="connection">Connecting to API…</span>
+        <span class="connection" id="connection" role="status">Connecting to API…</span>
         <label class="theme-switch" title="Switch between Light and Dark mode">
           <input type="checkbox" id="theme-toggle" aria-label="Toggle dark mode">
           <span class="theme-switch-track">
@@ -166,6 +166,21 @@
         </form>
       </section>
 
+      <section class="panel dependency-panel" aria-label="Service dependencies">
+        <div id="dependency-status" class="dependency-status" role="status">
+          Checking PyPI, GitHub and specialist provider status.
+        </div>
+        <button type="button" class="secondary" id="refresh-dependencies">Refresh status</button>
+      </section>
+
+      <section class="panel cached-demo" id="cached-demo" aria-label="Cached real package demo" hidden>
+        <div>
+          <h2>Cached package replay</h2>
+          <p id="cached-demo-context" class="muted"></p>
+        </div>
+        <button id="cached-replay-start" type="button" class="preset-chip"></button>
+      </section>
+
       <details class="demo-bar workspace-disclosure" id="demo-bar" hidden>
         <summary>Demo examples</summary>
         <p class="muted">Synthetic examples for demonstration only.</p>
@@ -184,7 +199,7 @@
         </div>
         <div class="pipeline-meta">
           <div id="progress" class="progress" role="status" aria-live="polite">
-            Ready. Analyze a package or load a synthetic example.
+            Ready. Analyze a package or load a demo.
           </div>
           <span id="elapsed-timer" class="elapsed-timer" hidden>0.0s</span>
         </div>
@@ -207,6 +222,7 @@
           <span>Synthetic example — for demonstration only</span>
         </div>
 
+        <p id="replay-notice" class="notice" hidden></p>
         <section class="panel research-section" id="package-overview" aria-label="Package overview" hidden></section>
         <div class="summary-grid">
           <section class="panel spotlight-card outcome" id="outcome"></section>

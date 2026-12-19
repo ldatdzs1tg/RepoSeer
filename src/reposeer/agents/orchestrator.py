@@ -645,7 +645,7 @@ class MultiAgentCoordinator:
                 'Strict candidates still require D08 coverage and trusted T-025 agent-event/processing verification.',
                 'Conflicting claims remain report-only; reviewer recommendations do not certify semantic resolution.',
                 'Enrichment suggestions are plans only; no source retrieval or feedback loop is executed.',
-                'Replay uses stored provider content and is not a new live LLM analysis.' if self.execution_mode == 'replay'
+                'Replay uses prepared responses without contacting a live LLM.' if self.execution_mode == 'replay'
                 else 'Live provider output remains provisional after structural and textual validation.',
             ] + ([
                 'Intake includes unverified discovery associations; processing does not verify package relevance or mapping history.'

@@ -15,6 +15,7 @@ exact server-configured origin (default `http://localhost:5173`).
 | Method | Path | Response |
 | --- | --- | --- |
 | GET | `/api/health` | `200 {"status":"ok","api_version":"1"}` |
+| GET | `/api/dependencies` | `200` with separate PyPI, GitHub and specialist-provider diagnostics |
 | GET | `/api/scenarios` | `200 {"scenarios":[{"id":"core","label":"CORE prediction"},…]}`; empty when mocks disabled |
 | POST | `/api/analyses` | `202 {"id":"<uuid>","status":"queued","source":"orchestrator"}` |
 | POST | `/api/analyses/<uuid>/research` | `202` research job for a completed Quick Analysis |
@@ -85,8 +86,19 @@ the completed Quick job still returns its report. The provider flag reflects
 server configuration. The final research response reflects actual execution.
 Mock jobs have no preview.
 
-`GET /api/health` reports `prepared_demo_available` when the server has the local
-synthetic fixture loaded. Mock actions are listed by `GET /api/scenarios`.
+`GET /api/health` reports local connectivity without probing upstream services.
+It reports `prepared_demo_available` when the synthetic fixture is loaded and
+`cached_replay` with the bundled real package's ID, cutoff and evidence observation
+date. Submit `{"source":"replay","scenario":"strawberry-django-plus"}` to run that
+fixed historical Quick Analysis. Its research child uses the same cached
+session and prepared specialist findings. Replay jobs never use the live
+collector or paid provider. Mock actions are listed by `GET /api/scenarios`.
+
+`GET /api/dependencies` reports `collection_mode`, `pypi`, `github` and
+`specialist_provider`. Live collection checks fixed public endpoints with a
+short timeout and a 30-second cache. The status for the specialist provider is
+configured-unverified until an actual live run supplies diagnostics. Refreshing
+the status makes no specialist call.
 
 To explicitly start research, submit JSON `{}` to
 `POST /api/analyses/<quick-job-id>/research`. The response contains `id`,

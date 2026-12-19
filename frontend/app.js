@@ -495,13 +495,13 @@ function renderResearch(research, timings) {
     row('Specialists completed', count((execution.length ? execution : specialists).filter((item) => item.status === 'complete').length)),
     row('Specialists skipped', count(routes.length ? routes.filter((item) => !item.should_run).length
       : specialists.filter((item) => item.error_code === 'no_usable_text').length)),
-    row('Provider calls', count(research.provider_calls)),
+    research.replay ? row('Live provider calls', count(research.live_provider_calls)) : row('Provider calls', count(research.provider_calls)),
     row('Analysis time', duration(timings?.research_total_duration_ms)),
   );
   if (timings?.research_queue_duration_ms != null) {
     summary.append(row('Queue time', duration(timings.research_queue_duration_ms)));
   }
-  container.append(node('h3', 'AI-assisted assessment'), summary);
+  container.append(node('h3', research.replay ? 'Cached specialist assessment' : 'AI-assisted assessment'), summary);
 
   const panels = node('div', null, 'research-panels');
   const projected = new Set((research.report_evidence || []).map((item) => item.evidence_id));
@@ -520,7 +520,7 @@ function renderResearch(research, timings) {
       const source = sources.find((item) => item.source_id === receipt.source_ref && item.agent_kind === kind)
         || sources.find((item) => item.source_id === receipt.source_ref && !item.agent_kind);
       const finding = node('div', null, 'research-finding');
-      finding.append(node('p', 'Evidence-based AI interpretation', 'muted'), node('p', insight.statement),
+      finding.append(node('p', research.replay ? 'Prepared finding from cached evidence' : 'Evidence-based AI interpretation', 'muted'), node('p', insight.statement),
         node('p', insight.limitation, 'muted'));
       renderCitation(finding, receipt, source);
       if (Array.isArray(research.report_evidence)) {
@@ -598,11 +598,13 @@ function researchMessage(entry) {
 
 function renderResearchWorkspace(entry) {
   const section = $('research-section');
-  section.hidden = entry.job.source !== 'orchestrator';
+  section.hidden = entry.job.source === 'mock';
   if (section.hidden) return;
   const state = entry.research;
   const preview = entry.job.research_preview;
   const active = ['submitting', 'queued', 'running', 'reconnecting'].includes(state.phase);
+  const replay = entry.job.source === 'replay';
+  $('research-heading').textContent = replay ? 'Specialist replay' : 'AI-assisted Analysis';
   const displayedResult = state.phase === 'complete' && state.result;
   $('research-preview').hidden = Boolean(displayedResult);
   if (!displayedResult) renderResearchPreview(preview, active);
@@ -611,7 +613,8 @@ function renderResearchWorkspace(entry) {
   button.hidden = ['complete', 'failed', 'expired'].includes(state.phase);
   button.disabled = active || preview?.eligible_specialist_count === 0 || preview?.provider_configured === false;
   button.textContent = state.phase === 'interrupted' ? 'Reconnect to analysis'
-    : state.phase === 'submit_interrupted' ? 'Submit analysis again' : 'Run AI-assisted Analysis';
+    : state.phase === 'submit_interrupted' ? 'Submit analysis again'
+      : replay ? 'Replay specialist review' : 'Run AI-assisted Analysis';
   $('research-new').hidden = !['failed', 'expired'].includes(state.phase) && state.result?.overall_status !== 'failed';
   const message = researchMessage(entry);
   const progress = $('research-progress');
@@ -644,6 +647,7 @@ function updateResearchJob(entry, job) {
     state.result = job.research;
     state.timings = job.timings;
     refreshResearch(entry);
+    if (job.research && entry.job.source === 'orchestrator') refreshDependencies();
   }
 }
 
@@ -750,7 +754,9 @@ async function submit(body, labelHint = '') {
     const evicted = sessionHistory.length > 8 ? sessionHistory.pop() : null;
     if (!activeEntry || activeEntry === evicted) activateEntry(entry);
     else renderHistory();
-    setPipeline('complete', job.source === 'mock' ? 'Synthetic example loaded.' : 'Quick Analysis complete.', '');
+    const message = { mock: 'Synthetic example loaded.', replay: 'Cached package replay loaded.' }[job.source]
+      || 'Quick Analysis complete.';
+    setPipeline('complete', message, '');
   } catch (error) {
     if (controller.signal.aborted) return;
     const messages = {
@@ -897,6 +903,10 @@ document.addEventListener('click', (event) => {
   }
 });
 
+$('cached-replay-start').addEventListener('click', (event) => {
+  submit({ source: 'replay', scenario: event.currentTarget.dataset.replay }, 'Cached replay');
+});
+
 $('sidebar-report-link')?.addEventListener('click', (e) => {
   e.preventDefault();
   if (report && !$('report').hidden) {
@@ -936,15 +946,21 @@ function render() {
   } else {
     scenarioBadge.hidden = true;
   }
-  $('report-context').textContent = reportSource === 'mock' ? 'Demo report' : 'Quick Analysis';
+  $('report-context').textContent = { mock: 'Demo report', replay: 'Cached package replay' }[reportSource]
+    || 'Quick Analysis';
   $('report-subtitle').textContent = `Cutoff ${date(report.cutoff_at)} · Generated ${date(report.generated_at)}`;
   $('synthetic-notice').hidden = !(reportSource === 'mock' || report.package_id === 'pypi:synthetic-demo');
+  const replay = activeEntry.job.replay;
+  $('replay-notice').hidden = !replay;
+  $('replay-notice').textContent = replay
+    ? `Historical snapshot with cached publisher evidence observed ${shortDate(replay.evidence_observed_at)} UTC. Later evidence is supplemental. Specialist findings are prepared for offline playback.`
+    : '';
 
   $('evidence-count').textContent = report.evidence.length;
   $('coverage-count').textContent = report.coverage.length;
   $('sources-count').textContent = report.sources.length;
 
-  renderOverview(reportSource === 'orchestrator' ? activeEntry.job : null);
+  renderOverview(reportSource === 'mock' ? null : activeEntry.job);
   renderOutcome();
   renderMaintenance();
   $('impact-card').hidden = !report.dependency_impact;
@@ -1640,12 +1656,61 @@ $('copy-json')?.addEventListener('click', (e) => {
 // ============================================================================
 // Initial API Connection
 // ============================================================================
-async function connect() {
+const DEPENDENCIES = { pypi: 'PyPI', github: 'GitHub', specialist_provider: 'Specialist provider' };
+const DEPENDENCY_LABELS = {
+  reachable: 'Reachable',
+  unreachable: 'Unreachable',
+  unavailable: 'Unavailable',
+  rate_limited: 'Rate limited',
+  not_enabled: 'Live access disabled',
+  not_configured: 'Live configuration incomplete',
+  replay_only: 'Replay only',
+  configured_unverified: 'Configured · awaiting live run',
+  available: 'Last live run succeeded',
+  partial: 'Last live run partially succeeded',
+  unknown: 'Status unavailable',
+};
+let dependencyRefresh = 0;
+
+function renderDependencies(payload) {
+  const entries = Object.entries(DEPENDENCIES).map(([key, label]) => {
+    const detail = payload?.[key];
+    const item = node('span');
+    item.append(node('strong', label), ' · ', DEPENDENCY_LABELS[detail?.status] || DEPENDENCY_LABELS.unknown);
+    if (detail?.checked_at) item.title = `Last checked ${date(detail.checked_at)}`;
+    return item;
+  });
+  $('dependency-status').replaceChildren(...entries);
+}
+
+async function refreshDependencies() {
+  const revision = ++dependencyRefresh;
   try {
-    const health = await api('/api/health');
+    const payload = await api('/api/dependencies', { signal: pageController.signal });
+    if (revision === dependencyRefresh) renderDependencies(payload);
+  } catch {
+    if (revision === dependencyRefresh) renderDependencies(null);
+  }
+}
+
+async function connect() {
+  const button = $('refresh-dependencies');
+  button.disabled = true;
+  try {
+    const health = await api('/api/health', { signal: pageController.signal });
+    if (health.status !== 'ok') throw new Error();
     $('connection').textContent = 'API connected';
     $('connection').className = 'connection online';
-    const { scenarios } = await api('/api/scenarios');
+    const replay = health.cached_replay;
+    $('cached-demo').hidden = !replay;
+    if (replay) {
+      $('cached-demo-context').textContent = `Historical cutoff ${shortDate(replay.cutoff_at)} UTC. No upstream calls.`;
+      $('cached-replay-start').textContent = `Replay ${replay.package_name}`;
+      $('cached-replay-start').dataset.replay = replay.id;
+      $('cached-replay-start').disabled = busy;
+    }
+    const dependencies = refreshDependencies();
+    const { scenarios } = await api('/api/scenarios', { signal: pageController.signal }).catch(() => ({ scenarios: [] }));
     const pills = $('scenario-pills');
     pills.replaceChildren();
     scenarioLabels.clear();
@@ -1665,11 +1730,18 @@ async function connect() {
       pills.append(button);
     }
     $('demo-bar').hidden = !pills.childElementCount;
+    await dependencies;
   } catch {
+    dependencyRefresh++;
+    renderDependencies(null);
     $('connection').textContent = 'API offline';
     $('connection').className = 'connection offline';
+    $('cached-demo').hidden = true;
     $('demo-bar').hidden = true;
     if (!busy && !activeEntry) setPipeline('submit', 'Start the local API to analyze a package or load demo examples.', 'error');
+  } finally {
+    button.disabled = false;
   }
 }
+$('refresh-dependencies').addEventListener('click', connect);
 connect();

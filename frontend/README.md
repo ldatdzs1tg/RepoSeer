@@ -9,7 +9,7 @@ changing the application orchestrator. The public boundary is the
 From the repository root, start **two processes**:
 
 ```bash
-# Terminal 1: backend, offline synthetic pipeline + six report-state fixtures
+# Terminal 1: backend, cached real-package replay + optional synthetic fixtures
 uv run --frozen reposeer demo-api \
   --input-bundle examples/application/synthetic_bundle.json \
   --model examples/application/synthetic_model_a.json \
@@ -30,7 +30,15 @@ Enter a PyPI package and click **Analyze**. Open **Advanced options** for the
 analysis mode, purpose, UTC cutoff, PyPI mapping, and dependency impact.
 GitHub repository URLs require a verified package mapping.
 
-**Demo examples** lists the reports offered by the connected server. The offline
+**Cached package replay** runs Quick Analysis for `strawberry-django-plus` on a
+bundled reviewed historical snapshot. Choose **Replay specialist review** to
+see the three prepared findings and their retained publisher citations. The
+report dates distinguish the historical cutoff from when the later publisher
+evidence was captured. The flow uses no network collection or live specialist
+calls, including when the API runs with `--live`. To open only the cached replay,
+start the backend with `reposeer demo-api` and omit the synthetic fixture options.
+
+**Demo examples** lists the additional synthetic reports offered by the connected server. The offline
 command above also enables **Use synthetic-demo package**. Choose that preset,
 then click **Analyze** to run the prepared synthetic Quick Analysis.
 
@@ -46,6 +54,12 @@ network collection, remove the input bundle option and add `--live`.
 Live LLM requests additionally require server-side `--agent-live`, the functional
 extra and provider configuration described in the orchestrator guide. The browser
 submits a separate research job using the completed quick job ID.
+
+**API connected** describes the local server. The service status row checks
+PyPI and GitHub separately when live collection is enabled. These public
+endpoint checks are cached for 30 seconds. Specialist status shows whether
+live execution is configured and the last live result when available. **Refresh
+status** never makes a paid specialist call.
 
 Live collection can show the six PyPI release features before a model is selected.
 Unsupported GitHub activity features stay unknown. With valid inputs and no

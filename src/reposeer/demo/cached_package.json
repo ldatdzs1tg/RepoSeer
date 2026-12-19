@@ -1,0 +1,504 @@
+{
+  "bundle": {
+    "core": {
+      "snapshot": {
+        "schema_version": "0.1.0",
+        "record_type": "package_snapshot",
+        "package_id": "pypi:strawberry-django-plus",
+        "repo_id": "github:repository:444816569",
+        "repo_group_id": "github:repository:444816569",
+        "cutoff_at": "2022-12-31T23:59:59.999Z",
+        "horizon_months": 12,
+        "horizon_end_at": "2023-12-31T23:59:59.999Z",
+        "features": {
+          "package_age_days": 357,
+          "releases_total": 102,
+          "days_since_latest_release": 3,
+          "release_count_3m": 19,
+          "release_count_6m": 38,
+          "release_count_12m": 102,
+          "commit_count_3m": null,
+          "commit_count_6m": null,
+          "commit_count_12m": null,
+          "contributor_count_12m": null,
+          "issue_opened_count_12m": null,
+          "issue_closed_count_12m": null,
+          "pr_opened_count_12m": null,
+          "pr_merged_count_12m": null
+        },
+        "coverage": [
+          {
+            "data_group": "releases",
+            "status": "complete",
+            "time_range": {
+              "start_at": "1990-01-01T00:00:00.000Z",
+              "end_at": "2022-12-31T23:59:59.999Z"
+            },
+            "records_observed": 102,
+            "missing_reason": null
+          },
+          {
+            "data_group": "commits",
+            "status": "unavailable",
+            "time_range": null,
+            "records_observed": 0,
+            "missing_reason": "not_collected"
+          },
+          {
+            "data_group": "contributors",
+            "status": "unavailable",
+            "time_range": null,
+            "records_observed": 0,
+            "missing_reason": "not_collected"
+          },
+          {
+            "data_group": "issues",
+            "status": "unavailable",
+            "time_range": null,
+            "records_observed": 0,
+            "missing_reason": "not_collected"
+          },
+          {
+            "data_group": "pull_requests",
+            "status": "unavailable",
+            "time_range": null,
+            "records_observed": 0,
+            "missing_reason": "not_collected"
+          }
+        ],
+        "missing_fields": [
+          {
+            "field_path": "features.commit_count_3m",
+            "reason": "not_collected",
+            "detail": "Data group 'commits' coverage status is 'unavailable'"
+          },
+          {
+            "field_path": "features.commit_count_6m",
+            "reason": "not_collected",
+            "detail": "Data group 'commits' coverage status is 'unavailable'"
+          },
+          {
+            "field_path": "features.commit_count_12m",
+            "reason": "not_collected",
+            "detail": "Data group 'commits' coverage status is 'unavailable'"
+          },
+          {
+            "field_path": "features.contributor_count_12m",
+            "reason": "not_collected",
+            "detail": "Data group 'contributors' coverage status is 'unavailable'"
+          },
+          {
+            "field_path": "features.issue_opened_count_12m",
+            "reason": "not_collected",
+            "detail": "Data group 'issues' coverage status is 'unavailable'"
+          },
+          {
+            "field_path": "features.issue_closed_count_12m",
+            "reason": "not_collected",
+            "detail": "Data group 'issues' coverage status is 'unavailable'"
+          },
+          {
+            "field_path": "features.pr_opened_count_12m",
+            "reason": "not_collected",
+            "detail": "Data group 'pull_requests' coverage status is 'unavailable'"
+          },
+          {
+            "field_path": "features.pr_merged_count_12m",
+            "reason": "not_collected",
+            "detail": "Data group 'pull_requests' coverage status is 'unavailable'"
+          }
+        ],
+        "raw_record_ids": [
+          "raw:b862e71c-8abd-4586-a1fe-c7a5a80a4d24",
+          "raw:d8b75ff4-502c-4d58-8cb5-f2be9419edb2",
+          "raw:b07781fb-ca47-4a52-96a0-5c1e581c90b6",
+          "raw:cbda4db5-9b53-4b9e-80fd-54c0cdb23a49",
+          "raw:dd05b084-7b10-4d01-905e-3604bd96043d",
+          "raw:acd78348-fcb1-460b-af2a-4dae39348ae6",
+          "raw:7caf8e50-e0f9-4fc7-9a3e-487ce842e37d",
+          "raw:6e6d84e0-5976-4ffe-8959-2e85aade7f3d",
+          "raw:6a679a5e-5a79-4256-b0c8-92a75d8f6b11",
+          "raw:aa7e8342-5662-4da4-b09e-2585adda6e44",
+          "raw:8467b17a-9c76-4e2d-a5af-8d7bc9aaea3e",
+          "raw:5c1cbdd3-fa09-4d96-a7ac-e337b1387b64",
+          "raw:1bb82506-44c3-44c0-9b2f-7e137d6ceb84",
+          "raw:29cd7f40-80f4-4f69-91cb-12ce273237b4",
+          "raw:8aebe8e1-df07-4789-9a76-13afe1e2974d",
+          "raw:09f6fe76-aa58-4e2b-ab0c-035759e0c9bd",
+          "raw:96e8a50a-41bd-464e-a7e0-9a1c316d1e48",
+          "raw:3ab9a7a6-df45-4b93-9b69-266ed6ce04d5",
+          "raw:c98c7418-406b-4984-a052-1a095d6a3dec",
+          "raw:d17196e6-4852-4a99-b42f-9cbf66868846",
+          "raw:0380b3eb-3daa-43ff-9843-d089c2d4f3dc",
+          "raw:99594718-8093-40de-8b51-031a6f27d489",
+          "raw:0b9a6ed4-3a7c-4d61-9c1e-75ad96805acb",
+          "raw:b337e1f7-d9e9-45cf-94a7-77a8e4f79259",
+          "raw:4b3b7efb-5628-4b9e-bd66-619df263205d",
+          "raw:b44b35c4-8fce-47c1-9b42-4f9ddbd820c6",
+          "raw:06c1474f-f6fa-481e-8a5b-020d790f9c7a",
+          "raw:edf21d7c-b036-4966-8052-85a08e5a04b9",
+          "raw:1f1995f6-a8f8-4031-a880-6e654a2c6b7e",
+          "raw:c089e1c4-5068-4773-8704-b6cbbf826737",
+          "raw:9d5cffdc-b8ec-45b1-a920-3f3babd0ee85",
+          "raw:c20da144-075d-4d68-960a-1065a4cf16be",
+          "raw:7cc76948-db4c-42eb-8ead-d79b53571cfe",
+          "raw:7505bf10-cd26-4306-ba69-25ef50971510",
+          "raw:2704c808-9c9f-4962-8711-ddaed079bc07",
+          "raw:3b2a497a-311e-45e8-99d7-b8e70adfb095",
+          "raw:c0c1021c-b9d8-4703-a618-4cba3c4da62e",
+          "raw:f475a851-6011-459a-b7e2-bb0d631c3492",
+          "raw:e8d6085c-d4b3-4ee3-b6c5-f9db5afbc343",
+          "raw:602cc297-d21f-4e1e-bb37-affa58613ddf",
+          "raw:a8bfb3bd-593d-47b0-95e2-8559a05621bb",
+          "raw:178d6cd9-7f64-4f47-a293-bdee55fcfe27",
+          "raw:bbca5d29-85e4-46a4-a326-0c156afdfd50",
+          "raw:8ee7ba1a-ed1b-4eb9-a1ee-f254e72f62db",
+          "raw:f81c6768-7e98-40da-a8ef-fc528cdc70c9",
+          "raw:9a30e1b4-913e-40a2-a89d-7fe2b98b1cef",
+          "raw:e58651fc-a1fe-4662-b654-e622150d5bec",
+          "raw:ccb7fa4d-b2f6-44a0-89f4-778b9f7d6b90",
+          "raw:30683e86-44e9-4ed4-91d4-05a49803e590",
+          "raw:71ec3180-736d-493b-8316-256ad276cb2b",
+          "raw:55460579-374e-477a-b9e8-06748be0f24e",
+          "raw:d95de64d-3474-4b93-838a-7e156f66b2da",
+          "raw:dceba829-c5a3-4721-b265-2b6ba6ca33f5",
+          "raw:67d8a536-c61d-40b0-b2d7-a2e099ac1cee",
+          "raw:e9b534f2-3df5-454a-824d-454028bfbd25",
+          "raw:456368b5-d547-4da1-9564-e76b9978b915",
+          "raw:240c659c-7b27-4812-bc65-50a758789c11",
+          "raw:e68d1031-0992-4ed0-b1cf-01aaf5630e22",
+          "raw:20321e7e-a19c-4d08-92f9-18da978c0809",
+          "raw:81e7d3c9-ed55-46b2-861a-7d0536fae94a",
+          "raw:9c6be105-942c-4405-a595-cb9a1163d69c",
+          "raw:d2a14711-0208-4f7f-ab16-4d76f62d1074",
+          "raw:6353acde-f161-439d-8f8b-57b922957193",
+          "raw:b79ca332-982a-47ac-baf7-4400b0f22e25",
+          "raw:a7e44b6b-2abb-41e0-9d09-780b15eb7551",
+          "raw:87df70e4-b3f9-456f-aca7-f6dd29064c27",
+          "raw:f552ca75-f6ab-4646-b67d-282aecc62d68",
+          "raw:bb393974-9e49-4325-9aae-8f7a9d60a39e",
+          "raw:276aeddd-4916-4cee-bd4c-c59d7c1ec201",
+          "raw:dda266b4-b867-4c9f-baee-0721e7375ba5",
+          "raw:582365f4-91db-40b2-8176-f924641fa15b",
+          "raw:c3ef3815-6613-44ec-88e1-c4b18076e6f9",
+          "raw:328ae278-7cca-4696-b048-ee3e35421c96",
+          "raw:fd0b4b1b-427f-42b7-9955-9c258cdeadc2",
+          "raw:e53bd2a4-55ef-44d6-b104-c4ac4fa1e08f",
+          "raw:24e00548-93c9-478c-9bff-8b8f4dfd4a5c",
+          "raw:85881388-f6ee-46e7-957c-7a07046f55eb",
+          "raw:be74819d-f4a5-4fc9-ba4c-c5c9d8300943",
+          "raw:bbbf65a1-c1cd-4ec0-9479-97e3b4f316f5",
+          "raw:f477fe70-ee1d-4574-88dc-3a4fcb246e0f",
+          "raw:0ee12cf9-7256-40f4-bf20-cba1a9494c44",
+          "raw:2adb3857-1b4b-435b-971a-9e480a9321c7",
+          "raw:39b3130c-a5c2-4e8d-a1ad-a4c08f4f11d8",
+          "raw:97a54e44-2c21-48fa-8b86-ec4c7ac43b38",
+          "raw:6509b4a9-39b1-4db6-a3e5-b890487cfd1c",
+          "raw:ff3d3f38-9963-4d55-b043-1dc912357893",
+          "raw:7b9d202a-07cb-4e16-94f0-53b81408916b",
+          "raw:2297dd7c-e780-4bc1-90bf-475d83622182",
+          "raw:b8dd85d4-d6de-4981-be55-4562c60e1cef",
+          "raw:b3d52f42-e4cd-4212-b66b-69c481c2dd9d",
+          "raw:f5713458-d141-43e2-8690-433fc4b68dee",
+          "raw:446b09f8-d098-4e80-bc71-a6fa23119503",
+          "raw:a536aff1-6d43-4912-9237-03952ebf2cb8",
+          "raw:6b798f09-4345-4ebd-ba4a-c0f41794cf00",
+          "raw:5dabc34c-7183-4fd6-9aec-e2e84d15c638",
+          "raw:a8e1f83f-936d-4d39-a0ea-e9a9e0cb16a8",
+          "raw:675255d4-61be-4d94-b417-f92e84bf0c4f",
+          "raw:e430730e-4e4e-4cb8-a02b-de0dbe80433c",
+          "raw:b4e81a70-0e41-4851-9194-d5ed3635788f",
+          "raw:a88e8847-5e8b-49e0-9c13-17efe37af7cc",
+          "raw:3cbd7b59-3c67-4654-b14c-29f2a4ffd70f",
+          "raw:f44ae616-0e1b-4b24-baaf-00f5fe5e183d"
+        ]
+      },
+      "mapping": {
+        "repo_id": "github:repository:444816569",
+        "repo_group_id": "github:repository:444816569",
+        "mapping_revision": "f44ae6160e1b4b243aaf00f5fe5e183df12c30d443b93538cc315f40fb1cf80a:d3cd97c3040d70ecdad61bbd08143f6ec9e0bcea5af69d2f0860c8504f9b8912",
+        "scope": "pypi:strawberry-django-plus declared repository; package ownership not inferred from URL agreement",
+        "scope_quality": "repository_only",
+        "valid_from": "2022-12-28T16:50:50.436Z",
+        "valid_to": "2023-01-01T00:00:00.000Z",
+        "available_at": "2022-12-28T16:50:50.436Z",
+        "source_ids": [
+          "mapping-pypi",
+          "mapping-archive"
+        ]
+      },
+      "sources": [
+        {
+          "source": "pypi_json",
+          "source_url": "https://pypi.org/pypi/strawberry-django-plus/1.33.1/json",
+          "retrieved_at": "2026-11-14T15:17:59.084Z",
+          "valid_at": "2022-12-28T16:50:50.436Z",
+          "available_at": "2022-12-28T16:50:50.436Z",
+          "temporal_basis": "historical_reconstruction",
+          "raw_record_ids": [
+            "raw:06274593-bcf9-42fa-aa88-d36bdae4f705"
+          ],
+          "missing_fields": [],
+          "source_id": "mapping-pypi",
+          "source_record_id": null,
+          "revision": "f44ae6160e1b4b243aaf00f5fe5e183df12c30d443b93538cc315f40fb1cf80a",
+          "content_sha256": "06274593bcf9d2fa2a88d36bdae4f705a606788bb585d9784e288a8ae5f8b8b5",
+          "query_set_hash": null
+        },
+        {
+          "source": "gh_archive",
+          "source_url": "https://storage.googleapis.com/storage/v1/b/data.gharchive.org/o/2022-01-08-0.json.gz?alt=media&generation=1641603913714246",
+          "retrieved_at": "2026-11-13T14:00:55.668Z",
+          "valid_at": "2022-01-08T00:02:30.000Z",
+          "available_at": "2022-01-08T01:05:13.736Z",
+          "temporal_basis": "historical_reconstruction",
+          "raw_record_ids": [
+            "raw:d3cd97c3-040d-40ec-9ad6-1bbd08143f6e"
+          ],
+          "missing_fields": [],
+          "source_id": "mapping-archive",
+          "source_record_id": null,
+          "revision": "1641603913714246",
+          "content_sha256": "d3cd97c3040d70ecdad61bbd08143f6ec9e0bcea5af69d2f0860c8504f9b8912",
+          "query_set_hash": null
+        },
+        {
+          "source": "pypi_bigquery",
+          "source_url": "https://sql-clickhouse.clickhouse.com/",
+          "retrieved_at": "2026-11-15T13:34:51.693Z",
+          "valid_at": "2022-12-28T16:50:50.436Z",
+          "available_at": "2022-12-28T16:50:50.436Z",
+          "temporal_basis": "historical_reconstruction",
+          "raw_record_ids": [
+            "raw:7cb549e5-229b-4349-b461-4dddca8a397b"
+          ],
+          "missing_fields": [],
+          "source_id": "release-census",
+          "source_record_id": null,
+          "revision": "9a84f5a61511b359c2bb9b6d1c5db4b9ed53a4adfb561f06e41b3405372be4c0",
+          "content_sha256": "7cb549e5229bf349f4614dddca8a397b3ddb95de946923bdc36ce016451c6858",
+          "query_set_hash": "cdc265c29f91a0a692d2e703a850e8ae7e08b556df5d0b91373bbf826dc4f39e"
+        }
+      ],
+      "core_coverage_sources": {
+        "releases": [
+          "release-census"
+        ]
+      },
+      "official_status": null,
+      "official_evidence": [],
+      "limitations": [
+        "Cached demo replay of a historical cutoff. Later publisher evidence is supplemental research context."
+      ]
+    },
+    "mapping_evidence": [],
+    "external": null,
+    "agents": {
+      "schema_version": "0.1.0",
+      "record_type": "multi_agent_run_request",
+      "analysis_run_id": "48b04693-6f85-42b9-a985-0092eaf49191",
+      "package_id": "pypi:strawberry-django-plus",
+      "cutoff_at": "2022-12-31T23:59:59.999Z",
+      "research_requests": [
+        {
+          "schema_version": "0.1.0",
+          "record_type": "specialist_research_request",
+          "analysis_run_id": "48b04693-6f85-42b9-a985-0092eaf49191",
+          "request_id": "9ad4b962-d0a9-4548-b3c6-e9a401262b72",
+          "agent_kind": "maintenance_lifecycle",
+          "package_id": "pypi:strawberry-django-plus",
+          "repo_id": "github:repository:444816569",
+          "cutoff_at": "2022-12-31T23:59:59.999Z",
+          "package_description": null,
+          "description_source_refs": [],
+          "candidates": [
+            {
+              "candidate_id": "publisher-maintenance",
+              "source_ref": "project-observation",
+              "source_url": "https://pypi.org/pypi/strawberry-django-plus/json",
+              "source_kind": "official",
+              "relevance_status": "relevant",
+              "topic_hint": "maintenance",
+              "text_excerpt": "s.svg)\n\n> **Warning**\n>\n> All the extra features provided by this lib were contributed and merged directly\n> into the official\n> [strawberry-graphql-django](https://github.com/strawberry-graphql/strawberry-graphql-django)\n> lib. Since then this lib is deprecated and the official integration should be used instead\n> and development will continue there!\n>\n> If you were using this lib before, check out the\n> [migration guide](",
+              "published_at": null,
+              "available_at": "2026-11-15T13:34:51.693Z",
+              "fetched_at": "2026-11-15T13:34:51.693Z"
+            }
+          ],
+          "research_questions": []
+        },
+        {
+          "schema_version": "0.1.0",
+          "record_type": "specialist_research_request",
+          "analysis_run_id": "48b04693-6f85-42b9-a985-0092eaf49191",
+          "request_id": "68f483f2-11b9-421e-9368-ecb955ae69e6",
+          "agent_kind": "functional_trend_demand",
+          "package_id": "pypi:strawberry-django-plus",
+          "repo_id": "github:repository:444816569",
+          "cutoff_at": "2022-12-31T23:59:59.999Z",
+          "package_description": null,
+          "description_source_refs": [],
+          "candidates": [
+            {
+              "candidate_id": "publisher-functional",
+              "source_ref": "project-observation",
+              "source_url": "https://pypi.org/pypi/strawberry-django-plus/json",
+              "source_kind": "official",
+              "relevance_status": "relevant",
+              "topic_hint": "functional",
+              "text_excerpt": "o use this lib.\n\n## Features\n\n- All supported features by `strawberry` and `strawberry-django`, with proper typing and\n  documentation.\n- [Query optimizer extension](https://blb-ventures.github.io/strawberry-django-plus/query-optimizer/)\n  that automatically optimizes querysets\n  (using `only`/`select_related`/`prefetch_related`) to solve graphql `N+1` problems, with support\n  for fragment spread, inline fragments, `@include`/`@skip` direc",
+              "published_at": null,
+              "available_at": "2026-11-15T13:34:51.693Z",
+              "fetched_at": "2026-11-15T13:34:51.693Z"
+            }
+          ],
+          "research_questions": []
+        },
+        {
+          "schema_version": "0.1.0",
+          "record_type": "specialist_research_request",
+          "analysis_run_id": "48b04693-6f85-42b9-a985-0092eaf49191",
+          "request_id": "82ec7cf6-cee9-45c5-a482-7efbf162bf1a",
+          "agent_kind": "alternatives_migration",
+          "package_id": "pypi:strawberry-django-plus",
+          "repo_id": "github:repository:444816569",
+          "cutoff_at": "2022-12-31T23:59:59.999Z",
+          "package_description": null,
+          "description_source_refs": [],
+          "candidates": [
+            {
+              "candidate_id": "publisher-alternatives",
+              "source_ref": "project-observation",
+              "source_url": "https://pypi.org/pypi/strawberry-django-plus/json",
+              "source_kind": "official",
+              "relevance_status": "relevant",
+              "topic_hint": "alternatives",
+              "text_excerpt": "ll the extra features provided by this lib were contributed and merged directly\n> into the official\n> [strawberry-graphql-django](https://github.com/strawberry-graphql/strawberry-graphql-django)\n> lib. Since then this lib is deprecated and the official integration should be used instead\n> and development will continue there!\n>\n> If you were using this lib before, check out the\n> [migration guide](https://blb-ventures.github.io/strawberry-django-plu",
+              "published_at": null,
+              "available_at": "2026-11-15T13:34:51.693Z",
+              "fetched_at": "2026-11-15T13:34:51.693Z"
+            }
+          ],
+          "research_questions": []
+        }
+      ],
+      "strict_requests": [],
+      "intake_summary": {
+        "records_seen": 1,
+        "accepted_candidates": 1,
+        "unverified_scope_candidates": 0,
+        "retained_candidates": 1,
+        "omitted_candidates": 0,
+        "duplicate_records": 0,
+        "truncated_excerpts": 0,
+        "rejected_records": 0,
+        "rejections": []
+      }
+    },
+    "agent_sources": [
+      {
+        "source": "pypi_json",
+        "source_url": "https://pypi.org/pypi/strawberry-django-plus/json",
+        "retrieved_at": "2026-11-15T13:34:51.693Z",
+        "valid_at": "2026-11-15T13:34:51.693Z",
+        "available_at": "2026-11-15T13:34:51.693Z",
+        "temporal_basis": "observation",
+        "raw_record_ids": [
+          "raw:5adb9244-a2a6-491c-96d5-03e81646332d"
+        ],
+        "missing_fields": [],
+        "source_id": "project-observation",
+        "source_record_id": null,
+        "revision": null,
+        "content_sha256": "5adb9244a2a6c91cd6d503e81646332dd5cb5e8ad76c936af5f602bd719043c8",
+        "query_set_hash": null
+      }
+    ],
+    "dependency_impact": null,
+    "impact_sources": []
+  },
+  "package": {
+    "package_id": "pypi:strawberry-django-plus",
+    "source": {
+      "source": "pypi_json",
+      "source_url": "https://pypi.org/pypi/strawberry-django-plus/json",
+      "retrieved_at": "2026-11-15T13:34:51.693Z",
+      "valid_at": "2026-11-15T13:34:51.693Z",
+      "available_at": "2026-11-15T13:34:51.693Z",
+      "temporal_basis": "observation",
+      "raw_record_ids": [
+        "raw:5adb9244-a2a6-491c-96d5-03e81646332d"
+      ],
+      "missing_fields": [],
+      "source_id": "project-observation",
+      "source_record_id": null,
+      "revision": null,
+      "content_sha256": "5adb9244a2a6c91cd6d503e81646332dd5cb5e8ad76c936af5f602bd719043c8",
+      "query_set_hash": null
+    },
+    "description": "Enhanced Strawberry GraphQL integration with Django",
+    "description_truncated": false,
+    "description_field": "info.summary",
+    "version": "3.1.1",
+    "release_count": 136,
+    "latest_upload_at": "2023-07-07T14:07:26.464Z"
+  },
+  "specialists": {
+    "schema_version": "0.1.0",
+    "record_type": "multi_agent_replay",
+    "provenance": "curated",
+    "model_id": "curated-cached-demo",
+    "research": [
+      {
+        "request_id": "9ad4b962-d0a9-4548-b3c6-e9a401262b72",
+        "agent_kind": "maintenance_lifecycle",
+        "output": {
+          "insights": [
+            {
+              "source_ref": "project-observation",
+              "supporting_quote": "this lib is deprecated",
+              "statement": "The publisher marks strawberry-django-plus as deprecated.",
+              "limitation": "This publisher observation was captured after the historical cutoff."
+            }
+          ],
+          "information_gaps": [],
+          "enrichment_suggestions": []
+        }
+      },
+      {
+        "request_id": "68f483f2-11b9-421e-9368-ecb955ae69e6",
+        "agent_kind": "functional_trend_demand",
+        "output": {
+          "insights": [
+            {
+              "source_ref": "project-observation",
+              "supporting_quote": "that automatically optimizes querysets",
+              "statement": "The publisher describes automatic Django queryset optimization as a feature.",
+              "limitation": "The feature description supplies no evidence about adoption or demand."
+            }
+          ],
+          "information_gaps": [],
+          "enrichment_suggestions": []
+        }
+      },
+      {
+        "request_id": "82ec7cf6-cee9-45c5-a482-7efbf162bf1a",
+        "agent_kind": "alternatives_migration",
+        "output": {
+          "insights": [
+            {
+              "source_ref": "project-observation",
+              "supporting_quote": "the official integration should be used instead",
+              "statement": "The publisher directs users to strawberry-graphql-django, where development continued.",
+              "limitation": "The migration guidance supplies no evidence about how many users switched."
+            }
+          ],
+          "information_gaps": [],
+          "enrichment_suggestions": []
+        }
+      }
+    ],
+    "strict": [],
+    "reviews": []
+  }
+}

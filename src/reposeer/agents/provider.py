@@ -557,7 +557,7 @@ class ReviewReplay(ContractModel):
 class ReplayBundle(ContractModel):
     schema_version: Literal['0.1.0']
     record_type: Literal['multi_agent_replay']
-    provenance: Literal['synthetic', 'recorded']
+    provenance: Literal['synthetic', 'recorded', 'curated']
     model_id: NonEmpty
     research: list[ResearchReplay]
     strict: list[ExtractionReplay]

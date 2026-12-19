@@ -17,6 +17,8 @@ from reposeer.analysis.application import ApplicationOrchestrator
 from reposeer.analysis.application_inputs import AnalysisInputError, AnalysisSession, AnalyzeRequest
 from reposeer.contracts.analysis import validate_final_report
 from reposeer.contracts.identity import canonical_github_url
+from reposeer.demo.dependencies import DependencyStatus
+from reposeer.demo.replay import CachedReplay
 
 SCENARIOS = {
     'core': ('CORE prediction', 'final_report_core.json'),
@@ -30,7 +32,7 @@ SCENARIOS = {
 
 class Submission(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
-    source: Literal['mock', 'orchestrator']
+    source: Literal['mock', 'orchestrator', 'replay']
     scenario: str | None = None
     request: AnalyzeRequest | None = None
 
@@ -39,9 +41,13 @@ class AnalysisJobs:
     """Independent single-worker queues with bounded session retention."""
 
     def __init__(self, orchestrator: ApplicationOrchestrator, mock_dir: Path | None = None, *,
-                 prepared_demo_available: bool = False):
+                 prepared_demo_available: bool = False, replay: CachedReplay | None = None,
+                 dependencies: DependencyStatus | None = None, live_specialists: bool = False):
         self.orchestrator = orchestrator
         self.prepared_demo_available = prepared_demo_available
+        self.replay = replay
+        self.dependencies = dependencies
+        self.live_specialists = live_specialists
         self.mocks = {}
         if mock_dir is not None:
             for key, (_, filename) in SCENARIOS.items():
@@ -85,6 +91,10 @@ class AnalysisJobs:
         if submission.source == 'mock':
             if submission.request is not None or submission.scenario not in self.mocks:
                 raise ValueError('invalid_mock_scenario')
+        elif submission.source == 'replay':
+            if (self.replay is None or submission.request is not None
+                    or submission.scenario != self.replay.metadata['id']):
+                raise ValueError('invalid_replay_scenario')
         elif submission.request is None or submission.scenario is not None:
             raise ValueError('analysis_request_required')
         combined = bool(submission.request and submission.request.include_agents)
@@ -114,15 +124,21 @@ class AnalysisJobs:
             job = {'id': job_id, 'parent_id': parent_id, 'status': 'queued', 'source': 'research'}
             self.jobs[job_id] = job
             response = dict(job)
-        self.research_executor.submit(self._run_research, job_id, session, perf_counter())
+        self.research_executor.submit(self._run_research, job_id, session, parent['source'], perf_counter())
         return response
 
-    def _run_research(self, job_id: str, session: AnalysisSession, queued_at: float) -> None:
+    def _run_research(self, job_id: str, session: AnalysisSession, source: str, queued_at: float) -> None:
         started = perf_counter()
         with self.lock:
             self.jobs[job_id]['status'] = 'running'
         try:
-            result = self.orchestrator.analyze_research(session)
+            runtime = self.replay.orchestrator if source == 'replay' else self.orchestrator
+            result = runtime.analyze_research(session)
+            if source == 'replay':
+                result['replay'] = self.replay.metadata
+                result['live_provider_calls'] = 0
+            elif self.live_specialists and self.dependencies:
+                self.dependencies.observe_specialists(result)
             payload = {'status': 'complete', 'research': result}
         except Exception:
             payload = {'status': 'failed', 'error': 'research_failed'}
@@ -139,8 +155,13 @@ class AnalysisJobs:
         started = perf_counter()
         session = None
         try:
+            runtime = self.orchestrator
             if submission.source == 'mock':
                 report = self.mocks[submission.scenario]
+            elif submission.source == 'replay':
+                runtime = self.replay.orchestrator
+                session = self.replay.analyze_quick()
+                report = session.report
             else:
                 options = submission.request.model_dump(exclude={'identifier'})
                 if not (submission.request.include_agents or submission.request.include_external_insights) and hasattr(self.orchestrator, 'analyze_quick'):
@@ -149,6 +170,8 @@ class AnalysisJobs:
                 else:
                     report = self.orchestrator.analyze_repository(submission.request.identifier, **options)
             payload = {'report': validate_final_report(report).model_dump(mode='json')}
+            if submission.source == 'replay':
+                payload['replay'] = self.replay.metadata
             if session is not None:
                 payload['timings'] = {
                     'quick_collection_duration_ms': session.collection_duration_ms,
@@ -172,15 +195,15 @@ class AnalysisJobs:
                         payload['repository_url'] = repository_url
                 # Preview is optional and uses only the validated Quick Analysis session.
                 try:
-                    _, gaps, _, audit = self.orchestrator.prepare_research(session)
+                    _, gaps, _, audit = runtime.prepare_research(session)
                     payload['research_preview'] = {
                         'routing': [decision.model_dump(mode='json', include={
                             'agent_kind', 'should_run', 'reason_code', 'selected_source_count',
                         }) for decision in audit.routing],
                         'data_gaps': [gap.model_dump(mode='json', exclude={'source_refs'}) for gap in gaps],
                         'eligible_specialist_count': sum(decision.should_run for decision in audit.routing),
-                        'provider_configured': (self.orchestrator.agent_coordinator is not None
-                                                or self.orchestrator.agent_factory is not None),
+                        'provider_configured': (runtime.agent_coordinator is not None
+                                                or runtime.agent_factory is not None),
                     }
                 except Exception:
                     pass
@@ -264,7 +287,13 @@ def make_server(jobs: AnalysisJobs, port: int = 8765,
         def do_GET(self):
             if self.path == '/api/health':
                 self.respond(200, {'status': 'ok', 'api_version': '1',
-                                   'prepared_demo_available': jobs.prepared_demo_available})
+                                   'prepared_demo_available': jobs.prepared_demo_available,
+                                   'cached_replay': jobs.replay.metadata if jobs.replay else None})
+            elif self.path == '/api/dependencies' and jobs.dependencies is not None:
+                if self.headers.get('Origin') not in (None, allowed_origin):
+                    self.respond(403, {'error': 'origin_not_allowed'})
+                    return
+                self.respond(200, jobs.dependencies.report())
             elif self.path == '/api/scenarios':
                 self.respond(200, {'scenarios': [{'id': key, 'label': SCENARIOS[key][0]} for key in jobs.mocks]})
             elif self.path.startswith('/api/analyses/'):

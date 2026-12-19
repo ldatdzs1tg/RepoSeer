@@ -1,5 +1,6 @@
 """Run the standalone demo backend; frontend is a separate process."""
 
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlsplit
@@ -7,12 +8,34 @@ from urllib.parse import urlsplit
 import typer
 
 from reposeer.agents import MultiAgentCoordinator
-from reposeer.agents.provider import ReplayBundle, ReplaySpecialistLLM, create_specialist_llm
+from reposeer.agents.provider import (
+    AgentLLMSettings,
+    ReplayBundle,
+    ReplaySpecialistLLM,
+    create_specialist_llm,
+)
 from reposeer.analysis.application import ApplicationOrchestrator
 from reposeer.analysis.application_inputs import StoredAnalysisBackend
 from reposeer.analysis.collection_backend import CollectionAnalysisBackend
 from reposeer.analysis.official_status import ReviewedOutcomeStatusProvider
 from reposeer.demo.api import AnalysisJobs, make_server
+from reposeer.demo.dependencies import DependencyStatus
+from reposeer.demo.replay import load_cached_replay
+
+
+def specialist_status(*, live: bool, replay: bool) -> str:
+    if replay:
+        return 'replay_only'
+    if not live:
+        return 'not_enabled'
+    try:
+        settings = AgentLLMSettings()
+        key = settings.openrouter_api_key if settings.provider == 'openrouter' else settings.openai_api_key
+        if settings.model.strip() and key.get_secret_value().strip() and find_spec('openai'):
+            return 'configured_unverified'
+    except (ValueError, OSError, ImportError):
+        pass
+    return 'not_configured'
 
 
 def demo_api(
@@ -62,7 +85,10 @@ def demo_api(
             official_status_provider=ReviewedOutcomeStatusProvider(official_outcomes) if official_outcomes else None,
             agent_factory=agent_factory if agent_replay or agent_live else None,
             reports_dir=data_dir / 'reports/analysis', data_dir=data_dir), mock_dir,
-            prepared_demo_available=prepared_demo)
+            prepared_demo_available=prepared_demo, replay=load_cached_replay(data_dir),
+            dependencies=DependencyStatus(live_collection=live, specialist_status=specialist_status(
+                live=agent_live, replay=agent_replay is not None,
+            )), live_specialists=agent_live)
         server = make_server(jobs, port, origin)
         typer.echo(f'RepoSeer API ready: http://127.0.0.1:{port}/api/health; frontend origin: {origin}')
         server.serve_forever(poll_interval=0.2)
