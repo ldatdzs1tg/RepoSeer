@@ -268,10 +268,17 @@ function verdictCard(job) {
   card.append(title, node('strong', result.headline, 'verdict-headline'), node('p', result.message));
   const { report } = job;
   if (report.result_status === 'predicted' && report.prediction) {
-    const scale = node('meter');
-    scale.max = 100;
-    scale.value = report.prediction.probability * 100;
+    const percent = Math.max(0, Math.min(100, report.prediction.probability * 100));
+    const scale = node('div', null, 'verdict-bar');
+    scale.setAttribute('role', 'meter');
+    scale.setAttribute('aria-valuemin', '0');
+    scale.setAttribute('aria-valuemax', '100');
+    scale.setAttribute('aria-valuenow', String(Math.round(percent)));
+    scale.setAttribute('aria-valuetext', formatPercent(report.prediction.probability));
     scale.setAttribute('aria-label', 'Estimated probability of confirmed maintenance cessation');
+    const fill = node('span', null, 'verdict-bar-fill');
+    fill.style.width = percent + '%';
+    scale.append(fill);
     card.append(scale);
   }
   card.append(node('p', 'Analysis date (cutoff) ' + longDate(report.cutoff_at) + ' · 12-month window ending '
@@ -503,7 +510,8 @@ function renderOverview(job) {
   const insights = dashboardCard('AI Insights');
   const summary = node('p', null, 'muted');
   summary.id = 'overview-research-status';
-  insights.append(summary, openSection('insights'));
+  insights.append(summary);
+  if (researchSupported(job)) insights.append(openSection('insights'));
   grid.append(activity, maintenance, availability, insights);
   overview.replaceChildren(verdictCard(job), metrics, grid);
 }
@@ -1065,7 +1073,9 @@ function renderMaintenanceInsights(entry, grounded) {
     }
   } else {
     let message = 'Maintenance research has not been requested. Open AI Insights to get started.';
-    if (!preview || preview.provider_configured === false || result?.overall_status === 'unavailable') {
+    if (!researchSupported(entry.job)) {
+      message = AI_UNSUPPORTED;
+    } else if (!preview || preview.provider_configured === false || result?.overall_status === 'unavailable') {
       message = preview ? researchMessage(entry, 0) || AI_ERRORS.missing_llm_provider
         : 'AI analysis is unavailable for this report.';
     } else if (decision?.should_run === false) {
@@ -1075,7 +1085,7 @@ function renderMaintenanceInsights(entry, grounded) {
     }
     panel.append(node('p', message, 'muted'));
   }
-  panel.append(openSection('insights'));
+  if (researchSupported(entry.job)) panel.append(openSection('insights'));
 }
 
 function renderCitation(finding, receipt, source) {
@@ -1278,8 +1288,19 @@ function researchMessage(entry, findingCount) {
     : preview?.provider_configured === false ? AI_ERRORS.missing_llm_provider : '');
 }
 
+const researchSupported = (job) => ['orchestrator', 'replay'].includes(job.source) && Array.isArray(job.research_preview?.routing);
+const AI_UNSUPPORTED = 'AI Insights are available for live analyses and the cached example, not for synthetic demo reports.';
+
+function syncInsightsTab(job) {
+  const tab = $('tab-insights');
+  const supported = researchSupported(job);
+  tab.hidden = !supported;
+  if (!supported && tab.getAttribute('aria-selected') === 'true') selectTab($('tab-overview'));
+}
+
 function renderResearchWorkspace(entry) {
-  const supported = ['orchestrator', 'replay'].includes(entry.job.source) && Array.isArray(entry.job.research_preview?.routing);
+  const supported = researchSupported(entry.job);
+  syncInsightsTab(entry.job);
   const state = entry.research;
   const preview = entry.job.research_preview;
   const active = ['submitting', 'queued', 'running', 'reconnecting'].includes(state.phase);
@@ -1300,7 +1321,7 @@ function renderResearchWorkspace(entry) {
   $('research-new').title = entry.request ? 'Restore the original package and analysis settings.'
     : 'Prepare this package using the currently selected settings.';
   const findingCount = [...grounded.values()].reduce((sum, items) => sum + items.length, 0);
-  const message = supported ? researchMessage(entry, findingCount) : 'AI analysis is unavailable for this report.';
+  const message = supported ? researchMessage(entry, findingCount) : AI_UNSUPPORTED;
   const overviewStatus = $('overview-research-status');
   if (overviewStatus) overviewStatus.textContent = message || 'Explore maintenance, functionality and alternatives using the collected evidence.';
   const progress = $('research-progress');
@@ -2084,14 +2105,15 @@ function selectTab(tab, focus = false) {
 for (const tab of tabs) {
   tab.addEventListener('click', () => selectTab(tab));
   tab.addEventListener('keydown', (event) => {
-    let index = tabs.indexOf(tab);
-    if (event.key === 'ArrowRight') index = (index + 1) % tabs.length;
-    else if (event.key === 'ArrowLeft') index = (index + tabs.length - 1) % tabs.length;
+    const visible = tabs.filter((item) => !item.hidden);
+    let index = visible.indexOf(tab);
+    if (event.key === 'ArrowRight') index = (index + 1) % visible.length;
+    else if (event.key === 'ArrowLeft') index = (index + visible.length - 1) % visible.length;
     else if (event.key === 'Home') index = 0;
-    else if (event.key === 'End') index = tabs.length - 1;
+    else if (event.key === 'End') index = visible.length - 1;
     else return;
     event.preventDefault();
-    selectTab(tabs[index], true);
+    selectTab(visible[index], true);
   });
 }
 
