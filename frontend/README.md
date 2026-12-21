@@ -37,11 +37,26 @@ Enter a PyPI package and click **Analyze**. Open **Analysis settings** for the
 analysis mode, purpose, UTC cutoff, PyPI mapping, and dependency impact.
 GitHub repository URLs require a verified package mapping.
 
-**Demo examples** lists the reports offered by the connected server. The offline
-command above also enables **Use synthetic-demo package**. Choose that preset,
-then click **Analyze** to run the prepared synthetic Quick Analysis.
+**Demo examples** lists the reports offered by the connected server, relabelled by
+result type (Prediction, Known status, No score). It stays available after a
+report is open. The offline command above also enables **Use synthetic-demo
+package**. Choose that preset, then click **Analyze** to run the prepared
+synthetic Quick Analysis.
 
-The report opens on **Overview**. **Activity** shows PyPI releases and collected
+When `/api/health` reports `prediction_model_configured: false`, a notice explains
+that live analyses return **No score**. When it reports a `cached_replay`, the
+notice offers **Open cached example**, which submits
+`{"source":"replay","scenario":"<id>"}` and renders the fixed historical report
+(with replayed AI Insights) like a live one.
+
+While a new analysis runs, the previous report stays visible but dimmed and inert.
+When it finishes, "Report ready" is announced to screen readers and focus moves to
+the report heading.
+
+The report opens on **Overview**, which starts with a result card: **Prediction**
+(probability and risk level), **Known status** (an official notice) or **No score**
+(with a plain-language reason). Raw reason codes and model identifiers are kept
+under **Technical details** in **Sources & details**. **Activity** shows PyPI releases and collected
 GitHub repository records when they are available for the report's analysis date.
 Coverage details show partial inventories and unknown values. **Maintenance**
 shows observed activity, AI findings, model estimates and independently

@@ -8,8 +8,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=package-dashboard">
-  <script type="module" src="app.js?v=package-dashboard"></script>
+  <link rel="stylesheet" href="styles.css?v=ux-quick-wins">
+  <script type="module" src="app.js?v=ux-quick-wins"></script>
 </head>
 <body>
   <a class="skip-link" href="#workspace">Skip to content</a>
@@ -92,7 +92,7 @@
               <summary>Analysis settings</summary>
               <div class="options">
                 <label>Analysis type<select id="purpose" aria-describedby="purpose-help"><option value="current_inference" selected>Current analysis</option><option value="retrospective_analysis">Historical analysis</option></select><small class="muted" id="purpose-help">Analyze using the latest available observations.</small></label>
-                <label>Analysis date (UTC)<input type="datetime-local" id="cutoff" step="1" aria-describedby="cutoff-help"><small class="muted" id="cutoff-help">Enter the date and time in UTC. Required for historical analysis.</small></label>
+                <label>Analysis date (cutoff, UTC)<input type="datetime-local" id="cutoff" step="1" aria-describedby="cutoff-help"><small class="muted" id="cutoff-help">Enter the date and time in UTC. Required for historical analysis.</small></label>
                 <label>Analysis mode<select id="mode" aria-describedby="mode-help"><option value="CORE">Standard analysis</option><option value="ENHANCED">Enhanced analysis</option></select><small id="mode-help" class="muted">Standard analysis uses PyPI and GitHub data. Enhanced analysis requires an additional compatible prediction model.</small></label>
                 <label><span><input type="checkbox" id="impact" aria-describedby="impact-help"> Dependent packages</span><small id="impact-help" class="muted">Shows packages that depend on this library in an available dependency dataset.</small></label>
               </div>
@@ -102,9 +102,17 @@
         </form>
       </section>
 
+      <section class="server-notice" id="server-notice" aria-labelledby="server-notice-title" hidden>
+        <div>
+          <h2 id="server-notice-title"></h2>
+          <p id="server-notice-text"></p>
+        </div>
+        <button type="button" class="primary" id="open-replay" hidden></button>
+      </section>
+
       <details class="demo-bar workspace-disclosure" id="demo-bar" hidden>
         <summary>Demo examples</summary>
-        <p class="muted">Synthetic reports for demonstration.</p>
+        <p class="muted">Synthetic reports that show each result type: prediction, known status and no score.</p>
         <div class="example-packages" id="scenario-pills" role="group" aria-label="Synthetic example reports"></div>
       </details>
 
@@ -114,6 +122,7 @@
         <button id="quick-reconnect" class="secondary" type="button" hidden>Reconnect to analysis</button>
         <span id="elapsed-timer" class="elapsed-timer" hidden></span>
       </div>
+      <p id="announcer" class="sr-only" role="status" aria-live="polite"></p>
 
       <section class="capabilities" id="capabilities" aria-label="What you can explore">
         <article><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5m0 14h16M8 15v-4m5 4V7m5 8v-5"/></svg><h2>Release activity</h2><p>See observed versions and publishing patterns.</p></article>
@@ -125,7 +134,7 @@
         <header class="report-heading panel">
           <div class="package-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z M4 7.5l8 4.5 8-4.5 M12 12v9 M8 5.25l8 4.5"/></svg></div>
           <div class="report-identity">
-            <div class="report-title-row"><h2 id="report-package"></h2><span class="pill" id="report-version" hidden></span><span class="pill accent" id="report-scenario-badge" hidden></span></div>
+            <div class="report-title-row"><h2 id="report-package" tabindex="-1"></h2><span class="pill" id="report-version" hidden></span><span class="pill accent" id="report-scenario-badge" hidden></span></div>
             <div id="report-description"></div>
             <p class="muted" id="report-context"></p>
           </div>
