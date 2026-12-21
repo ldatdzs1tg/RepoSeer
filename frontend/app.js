@@ -225,64 +225,172 @@ function verdict(job) {
     return {
       kind: 'Prediction', tone: RISK_TONES[risk] || 'neutral',
       headline: formatPercent(report.prediction.probability) + ' · ' + human(risk) + ' risk',
-      message: 'Estimated chance that maintenance of ' + name + ' is officially confirmed as ended within '
-        + windowText(report) + '.',
+      message: 'Chance that maintenance of ' + name + ' is officially confirmed as ended by ' + longDate(report.horizon_end_at) + '.',
     };
   }
   const official = report.official_status;
   if (official && report.result_status === 'scheduled_cessation') {
     return {
-      kind: 'Known status', tone: 'warning', headline: 'Maintenance is scheduled to end on ' + longDate(official.effective_at) + '.',
-      message: 'Announced ' + longDate(official.announced_at) + '. Plan a migration before then. No prediction is needed because the end date is already confirmed.',
+      kind: 'Known status', tone: 'warning', headline: 'Maintenance ends ' + longDate(official.effective_at),
+      message: 'Officially announced — no prediction needed. Plan a migration before then.',
     };
   }
   if (official) {
     return {
-      kind: 'Known status', tone: 'danger', headline: 'Maintenance has officially ended.',
-      message: 'The maintainers announced on ' + longDate(official.announced_at) + ' that ' + name + ' is no longer maintained (effective '
-        + longDate(official.effective_at) + '). Because this is already confirmed, RepoSeer shows the official notice instead of a prediction.',
+      kind: 'Known status', tone: 'danger', headline: 'Maintenance has officially ended',
+      message: 'Confirmed by the maintainers — RepoSeer shows the official notice instead of a prediction.',
     };
   }
   let message;
   if (MODEL_CONFIGURATION.has(report.reason_code)) {
-    message = 'This server has no trained model loaded, so RepoSeer can’t estimate whether maintenance of ' + name
-      + ' will be officially ended within ' + windowText(report) + '.'
-      + (usefulPackageData(job) ? ' The package data below is real — use it to judge for yourself.' : '');
+    message = 'No trained model is loaded on this server.'
+      + (usefulPackageData(job) ? ' The package data below is real.' : '');
   } else if (report.result_status === 'failed' || COLLECTION_REASONS.has(report.reason_code)) {
-    message = 'We couldn’t collect enough reliable data. RepoSeer only scores a package when its release history for the analysis date is complete. '
-      + predictionReason(report) + ' This says nothing good or bad about the package.';
+    message = 'Not enough reliable release data for this analysis date. Not a judgement of the package.';
   } else {
-    message = predictionReason(report) + ' This says nothing good or bad about the package.';
+    message = predictionReason(report) + ' Not a judgement of the package.';
   }
-  return { kind: 'No score', tone: 'neutral', headline: 'No risk score for this package.', message };
+  return { kind: 'No score', tone: 'neutral', headline: 'No risk score', message };
+}
+
+// ---------------------------------------------------------------- visual building blocks
+// Half-ring gauge: the arc length is the probability; colour follows the verdict tone.
+function gauge(fraction, tone, centre, label) {
+  const svg = svgEl('svg', { viewBox: '0 0 200 118', role: 'img', class: 'gauge', 'data-tone': tone });
+  svg.append(svgEl('title', {}, label), svgEl('path', { d: 'M 20 100 A 80 80 0 0 1 180 100', class: 'gauge-track' }));
+  if (Number.isFinite(fraction) && fraction > 0) {
+    const angle = Math.PI * (1 - Math.min(1, fraction));
+    const x = (100 + 80 * Math.cos(angle)).toFixed(2);
+    const y = (100 - 80 * Math.sin(angle)).toFixed(2);
+    svg.append(svgEl('path', { d: `M 20 100 A 80 80 0 0 1 ${x} ${y}`, class: 'gauge-value' }));
+  }
+  svg.append(svgEl('text', { x: 100, y: 94, 'text-anchor': 'middle', class: 'gauge-centre' }, centre),
+    svgEl('text', { x: 20, y: 116, 'text-anchor': 'middle', class: 'gauge-tick' }, '0%'),
+    svgEl('text', { x: 180, y: 116, 'text-anchor': 'middle', class: 'gauge-tick' }, '100%'));
+  return svg;
+}
+
+// Known status: announcement, effective date and cutoff on one time axis, with the 12-month window shaded.
+function statusTimeline(report, tone) {
+  const official = report.official_status;
+  const day = 86400000;
+  const marks = [
+    { label: 'Announced', at: official.announced_at, kind: 'event' },
+    { label: 'Maintenance ends', at: official.effective_at, kind: 'end' },
+    { label: 'Cutoff', at: report.cutoff_at, kind: 'cutoff' },
+  ].filter((mark) => mark.at).map((mark) => ({ ...mark, t: Date.parse(mark.at) }));
+  const cutoff = Date.parse(report.cutoff_at);
+  const windowEnd = Date.parse(report.horizon_end_at);
+  const times = [...marks.map((mark) => mark.t), cutoff, windowEnd];
+  const pad = Math.max(30 * day, (Math.max(...times) - Math.min(...times)) * 0.05);
+  const lo = Math.min(...times) - pad;
+  const hi = Math.max(...times) + pad;
+  const x = (t) => 12 + 316 * (t - lo) / (hi - lo);
+  // Marks on (nearly) the same day share one dot and one label; labels then take the first free row.
+  const merged = [];
+  for (const mark of [...marks].sort((first, second) => first.t - second.t)) {
+    const previous = merged.at(-1);
+    if (previous && x(mark.t) - x(previous.t) < 4) {
+      previous.label += ' · ' + mark.label;
+      if (mark.kind !== 'cutoff') previous.kind = mark.kind;
+      previous.hasCutoff ||= mark.kind === 'cutoff';
+    } else merged.push({ ...mark, hasCutoff: mark.kind === 'cutoff' });
+  }
+  const rowEnds = [];
+  const placed = merged.map((mark) => {
+    const cx = x(mark.t);
+    const width = mark.label.length * 6.2;
+    const anchor = cx - width / 2 < 6 ? 'start' : cx + width / 2 > 334 ? 'end' : 'middle';
+    const left = anchor === 'start' ? cx : anchor === 'end' ? cx - width : cx - width / 2;
+    let level = rowEnds.findIndex((end) => left > end + 10);
+    if (level < 0) level = rowEnds.length;
+    rowEnds[level] = left + width;
+    return { ...mark, cx, anchor, level };
+  });
+  const height = 100 + rowEnds.length * 28;
+  const svg = svgEl('svg', { viewBox: '0 0 340 ' + height, role: 'img', class: 'status-timeline', 'data-tone': tone });
+  svg.append(svgEl('title', {}, marks.map((mark) => mark.label + ' ' + longDate(mark.at)).join(' · ')
+    + ' · 12-month window ends ' + longDate(report.horizon_end_at)));
+  svg.append(svgEl('rect', { x: x(cutoff), y: 40, width: Math.max(2, x(windowEnd) - x(cutoff)), height: 24, rx: 4, class: 'timeline-window' }),
+    svgEl('text', { x: (x(cutoff) + x(windowEnd)) / 2, y: 33, 'text-anchor': 'middle', class: 'timeline-window-label' }, '12-month window'),
+    svgEl('line', { x1: 6, x2: 334, y1: 52, y2: 52, class: 'timeline-axis' }));
+  for (const mark of placed) {
+    const y = 90 + mark.level * 28;
+    svg.append(svgEl('line', { x1: mark.cx, x2: mark.cx, y1: 60, y2: y - 10, class: 'timeline-leader' }));
+    if (mark.hasCutoff) svg.append(svgEl('line', { x1: mark.cx, x2: mark.cx, y1: 36, y2: 68, class: 'timeline-cutoff' }));
+    if (mark.kind !== 'cutoff') svg.append(svgEl('circle', { cx: mark.cx, cy: 52, r: 6, class: 'timeline-mark ' + mark.kind }));
+    svg.append(svgEl('text', { x: mark.cx, y, 'text-anchor': mark.anchor, class: 'timeline-label' }, mark.label),
+      svgEl('text', { x: mark.cx, y: y + 12, 'text-anchor': mark.anchor, class: 'timeline-date' }, shortDate(mark.at)));
+  }
+  return svg;
+}
+
+const STATE_ICON = { ok: '✓', partial: '!', missing: '–' };
+
+function stateIcon(state) {
+  const icon = node('span', STATE_ICON[state], 'state-icon');
+  icon.setAttribute('aria-hidden', 'true');
+  return icon;
+}
+
+function kpi(label, value) {
+  const tile = node('div', null, 'kpi');
+  tile.append(node('strong', value ?? '—'), node('span', label));
+  return tile;
+}
+
+// Proportions of a small whole as one bar with 2px gaps; legend rows carry icon + label + count.
+function segmentChart(parts, description) {
+  const figure = node('figure', null, 'segment-chart');
+  const shown = parts.filter(({ value }) => value > 0);
+  if (!shown.length) {
+    figure.append(node('p', 'Nothing to show yet.', 'empty-message'));
+    return figure;
+  }
+  const bar = node('div', null, 'segment-bar');
+  bar.setAttribute('role', 'img');
+  bar.setAttribute('aria-label', description + ': ' + shown.map(({ label, value }) => label + ' ' + value).join(', '));
+  const legend = node('ul', null, 'state-list');
+  for (const { label, value, state } of shown) {
+    const segment = node('span', null, 'segment ' + state);
+    segment.style.flexGrow = String(value);
+    segment.title = label + ': ' + count(value);
+    bar.append(segment);
+    const item = node('li', null, 'state-item ' + state);
+    item.append(stateIcon(state), node('span', label), node('strong', count(value)));
+    legend.append(item);
+  }
+  figure.append(bar, legend);
+  return figure;
+}
+
+function verdictVisual(job, result) {
+  const { report } = job;
+  if (report.result_status === 'predicted' && report.prediction) {
+    const probability = report.prediction.probability;
+    return gauge(probability, result.tone, formatPercent(probability),
+      'Estimated probability of confirmed maintenance cessation: ' + formatPercent(probability));
+  }
+  if (report.official_status) return statusTimeline(report, result.tone);
+  return gauge(null, 'neutral', '—', 'No risk score');
 }
 
 function verdictCard(job) {
   const result = verdict(job);
+  const { report } = job;
   const card = node('section', null, 'panel verdict-card');
   card.dataset.tone = result.tone;
   card.setAttribute('aria-label', 'Result: ' + result.kind);
+  const visual = node('div', null, 'verdict-visual');
+  visual.append(verdictVisual(job, result));
   const title = node('div', null, 'verdict-title');
   title.append(pill(result.kind, result.tone));
   if (isDemo(job)) title.append(pill('Demo', 'accent'));
-  card.append(title, node('strong', result.headline, 'verdict-headline'), node('p', result.message));
-  const { report } = job;
-  if (report.result_status === 'predicted' && report.prediction) {
-    const percent = Math.max(0, Math.min(100, report.prediction.probability * 100));
-    const scale = node('div', null, 'verdict-bar');
-    scale.setAttribute('role', 'meter');
-    scale.setAttribute('aria-valuemin', '0');
-    scale.setAttribute('aria-valuemax', '100');
-    scale.setAttribute('aria-valuenow', String(Math.round(percent)));
-    scale.setAttribute('aria-valuetext', formatPercent(report.prediction.probability));
-    scale.setAttribute('aria-label', 'Estimated probability of confirmed maintenance cessation');
-    const fill = node('span', null, 'verdict-bar-fill');
-    fill.style.width = percent + '%';
-    scale.append(fill);
-    card.append(scale);
-  }
-  card.append(node('p', 'Analysis date (cutoff) ' + longDate(report.cutoff_at) + ' · 12-month window ending '
-    + longDate(report.horizon_end_at), 'muted'));
+  const dates = node('div', null, 'verdict-dates');
+  dates.append(node('span', 'Cutoff ' + longDate(report.cutoff_at)), node('span', 'Window ends ' + longDate(report.horizon_end_at)));
+  const body = node('div', null, 'verdict-body');
+  body.append(title, node('strong', result.headline, 'verdict-headline'), node('p', result.message, 'muted'), dates);
+  card.append(visual, body);
   return card;
 }
 
@@ -446,6 +554,14 @@ function metricCard(label, value, note) {
   return card;
 }
 
+function featureTiles(features, fields) {
+  const grid = node('div', null, 'kpi-grid');
+  for (const [key, label, unit = ''] of fields) {
+    if (measured(features[key])) grid.append(kpi(label, count(features[key]) + unit));
+  }
+  return grid;
+}
+
 function featureFacts(features, fields) {
   const facts = node('div', null, 'overview-facts');
   for (const [key, label, unit = ''] of fields) {
@@ -481,54 +597,90 @@ function renderOverview(job) {
   const age = measured(features.days_since_latest_release) ? count(features.days_since_latest_release) + ' days' : null;
   const metrics = node('div', null, 'metric-grid');
   metrics.append(
-    metricCard('Version found on PyPI', pkg?.version, pkg?.source ? 'PyPI · ' + shortDate(pkg.source.retrieved_at) : 'Metadata unavailable'),
-    metricCard(age ? 'Last release' : 'Latest available PyPI upload', age ?? (latest && shortDate(latest)), age ? 'Before the analysis date (cutoff)'
-      : latest ? 'Latest available PyPI upload' + lag : 'Release date unavailable for the analysis date'),
-    metricCard(listedCount ? 'Versions listed on PyPI' : 'Total observed releases',
+    metricCard('PyPI version', pkg?.version, pkg?.source ? 'Seen ' + shortDate(pkg.source.retrieved_at) : 'Unavailable'),
+    metricCard(age ? 'Since last release' : 'Latest upload', age ?? (latest && shortDate(latest)), age ? 'At cutoff'
+      : latest ? (lag ? 'Seen just after cutoff' : 'PyPI') : 'Unavailable'),
+    metricCard(listedCount ? 'Versions on PyPI' : 'Total releases',
       aggregateCount ? count(features.releases_total) : listedCount ? count(pkg.release_count) : null,
-      aggregateCount ? 'Validated release inventory' : listedCount ? 'Observed project metadata' + lag : 'Release inventory unavailable'),
+      aggregateCount ? 'Validated' : listedCount ? (lag ? 'Seen just after cutoff' : 'PyPI listing') : 'Unavailable'),
     measured(features.release_count_12m)
-      ? metricCard('Releases in last 12 months', count(features.release_count_12m), '12 months before the analysis date (cutoff)')
-      : metricCard('Versions with usable upload dates', measured(observed?.dated_versions_observed) ? count(observed.dated_versions_observed) : null,
-        observed ? 'PyPI versions with usable upload dates' : 'Release measurements could not be established')
+      ? metricCard('Releases · 12 months', count(features.release_count_12m), 'Before cutoff')
+      : metricCard('Dated versions', measured(observed?.dated_versions_observed) ? count(observed.dated_versions_observed) : null,
+        observed ? 'PyPI upload dates' : 'Unavailable')
   );
+  const anyMetric = [...metrics.querySelectorAll('.metric-value')].some((value) => value.textContent !== '—');
   const grid = node('div', null, 'dashboard-grid dashboard-overview');
   const activity = dashboardCard(observed?.coverage_status === 'partial' ? 'Observed release activity' : 'Release activity');
   activity.append(releaseChart(job, 'overview'), openSection('activity'));
   const maintenance = dashboardCard('Maintenance details');
-  maintenance.append(row('Result type', verdict(job).kind), row('Official notices', officialNotice(job)),
-    node('p', 'See observed activity, verified notices and AI maintenance findings.', 'muted'), openSection('maintenance'));
+  maintenance.append(row('Result type', verdict(job).kind), row('Official notices', officialNotice(job)), openSection('maintenance'));
 
   const availability = dashboardCard('Data availability');
-  availability.append(...sourceStatusRows(job), openSection('sources'));
+  availability.append(coverageChart(job), openSection('sources'));
   const repository = repositorySeries(job);
   if (repository) {
     const commits = repository.groups.commits?.count;
-    availability.append(node('p', (measured(commits) ? count(commits) + ' GitHub commits collected' : 'Collected GitHub observations are available')
-      + ' · Repository context — not used by the model.', 'muted'), openSection('activity'));
+    availability.append(node('p', (measured(commits) ? count(commits) + ' GitHub commits' : 'GitHub activity')
+      + ' · context only, not used by the model', 'muted'));
   }
   const insights = dashboardCard('AI Insights');
   const summary = node('p', null, 'muted');
   summary.id = 'overview-research-status';
-  insights.append(summary);
+  const insightChart = node('div');
+  insightChart.id = 'overview-research-chart';
+  insights.append(insightChart, summary);
   if (researchSupported(job)) insights.append(openSection('insights'));
   grid.append(activity, maintenance, availability, insights);
-  overview.replaceChildren(verdictCard(job), metrics, grid);
+  overview.replaceChildren(verdictCard(job), ...(anyMetric ? [metrics] : []), grid);
 }
 
-function sourceStatusRows(job) {
+function sourceStatus(job) {
   const { report } = job;
   const metadata = Boolean(job.package || report.sources.some((source) => source.source === 'pypi_json'));
   const github = report.sources.some((source) => source.source === 'github_rest');
   const availability = report.coverage.find((item) => item.coverage_id === 'core-releases');
   const observed = releaseSeries(job);
+  const inventory = observed?.coverage_status === 'partial' ? 'partial'
+    : availability?.status === 'complete' ? 'ok' : availability?.status === 'partial' ? 'partial' : 'missing';
+  const measurements = RELEASE_METRICS.some(([key]) => measured(job.features?.[key]));
   return [
-    row('PyPI metadata', metadata ? 'Observed' : 'Unavailable'),
-    row('Linked repository', report.mapping ? 'Verified mapping' : github ? 'GitHub observed · mapping unverified' : 'Unverified'),
-    row('Release observations', observed ? 'Available' : 'Unavailable'),
-    row('Release inventory', observed?.coverage_status === 'partial' ? 'Incomplete' : coverageLabel(availability?.status)),
-    row('Verified release measurements', RELEASE_METRICS.some(([key]) => measured(job.features?.[key])) ? 'Available' : 'Unavailable'),
+    ['PyPI metadata', metadata ? 'Observed' : 'Unavailable', metadata ? 'ok' : 'missing'],
+    ['Linked repository', report.mapping ? 'Verified mapping' : github ? 'GitHub observed · mapping unverified' : 'Unverified',
+      report.mapping ? 'ok' : github ? 'partial' : 'missing'],
+    ['Release observations', observed ? 'Available' : 'Unavailable', observed ? 'ok' : 'missing'],
+    ['Release inventory', observed?.coverage_status === 'partial' ? 'Incomplete' : coverageLabel(availability?.status), inventory],
+    ['Verified release measurements', measurements ? 'Available' : 'Unavailable', measurements ? 'ok' : 'missing'],
   ];
+}
+
+const sourceStatusRows = (job) => sourceStatus(job).map(([label, value]) => row(label, value));
+
+// Ring of equal segments, one per data check, coloured by state; the list repeats each state as icon + text.
+function coverageChart(job) {
+  const items = sourceStatus(job);
+  const ok = items.filter(([, , state]) => state === 'ok').length;
+  const wrap = node('div', null, 'coverage-chart');
+  const ring = svgEl('svg', { viewBox: '0 0 80 80', role: 'img', class: 'coverage-ring' });
+  ring.append(svgEl('title', {}, ok + ' of ' + items.length + ' data checks available'));
+  const radius = 32;
+  const circumference = 2 * Math.PI * radius;
+  const segment = circumference / items.length;
+  items.forEach(([label, value, state], index) => {
+    const arc = svgEl('circle', { cx: 40, cy: 40, r: radius, class: 'coverage-seg ' + state, transform: 'rotate(-90 40 40)',
+      'stroke-dasharray': (segment - 3).toFixed(2) + ' ' + (circumference - segment + 3).toFixed(2),
+      'stroke-dashoffset': (-index * segment).toFixed(2) });
+    arc.append(svgEl('title', {}, label + ': ' + value));
+    ring.append(arc);
+  });
+  ring.append(svgEl('text', { x: 40, y: 45, 'text-anchor': 'middle', class: 'coverage-count' }, ok + '/' + items.length));
+  const list = node('ul', null, 'state-list');
+  for (const [label, value, state] of items) {
+    const item = node('li', null, 'state-item ' + state);
+    item.append(stateIcon(state), node('span', label), node('strong', value));
+    list.append(item);
+  }
+  wrap.append(ring, list);
+  return wrap;
 }
 
 const REPOSITORY_GROUPS = {
@@ -544,17 +696,13 @@ function repositorySeries(job) {
 }
 
 function renderRepositoryObservations(card, series) {
-  card.append(node('p', 'These counts describe records collected during this analysis. Repository activity may include components other than this Python package.', 'muted'));
-  const counts = node('div', null, 'overview-facts');
-  for (const [group, [label]] of Object.entries(REPOSITORY_GROUPS)) {
+  card.append(node('p', 'Records collected in this analysis · may include other components of the repository.', 'muted'));
+  const values = Object.entries(REPOSITORY_GROUPS).map(([group, [label]]) => {
     const item = series.groups[group];
-    const scope = item?.collection_status === 'failed' ? ' · Collection error'
-      : item?.collection_status === 'partial' || item?.records_incomplete ? ' · Partial collection' : '';
-    const value = measured(item?.count) ? count(item.count) + scope
-      : item?.collection_status === 'not_collected' ? 'Not collected' : 'Unavailable' + scope;
-    counts.append(row(label, value));
-  }
-  card.append(counts);
+    const partial = item?.collection_status === 'failed' || item?.collection_status === 'partial' || item?.records_incomplete;
+    return { label: label + (partial ? ' (partial)' : ''), value: item?.count };
+  });
+  card.append(renderBars(values, '— = not collected or unavailable.'));
   if (series.monthly_commits?.some((point) => measured(point.count))) {
     card.append(node('h4', 'Commit activity in collected records'),
       renderMonthlyChart({ ...series, monthly_counts: series.monthly_commits }, 'repository', true));
@@ -582,7 +730,6 @@ function renderRepositoryObservations(card, series) {
     }
     card.append(node('h4', 'Recent repository observations'), list);
   }
-  card.append(node('p', 'The collection may cover only part of the repository history.', 'muted'));
 }
 
 function releaseChart(job, location) {
@@ -617,6 +764,7 @@ function renderBars(values, description) {
       track.append(bar);
     }
     track.setAttribute('aria-hidden', 'true');
+    item.title = label + ': ' + (measured(value) ? count(value) : 'unknown');
     item.append(node('span', label), track, node('strong', measured(value) ? count(value) : '—'));
     chart.append(item);
   }
@@ -808,20 +956,19 @@ function renderActivity(job) {
   }
 
   const validated = dashboardCard('Model inputs: release measurements');
-  const facts = featureFacts(features, RELEASE_METRICS);
-  validated.append(node('p', 'The model uses only these six release-history measurements, taken at the analysis date (cutoff).', 'muted'),
-    facts.childElementCount ? facts : node('p', 'These measurements are unavailable for this analysis date.', 'muted'));
+  const facts = featureTiles(features, RELEASE_METRICS);
+  validated.append(node('p', 'The only 6 inputs the model uses, measured at the cutoff.', 'muted'),
+    facts.childElementCount ? facts : node('p', 'Unavailable for this analysis date.', 'empty-message'));
   target.append(validated);
 
   const repository = dashboardCard('GitHub repository activity');
   repository.append(node('p', 'Repository context — not used by the model.', 'pill'));
   const repositoryData = repositorySeries(job);
   if (repositoryData) renderRepositoryObservations(repository, repositoryData);
-  else repository.append(node('p', 'No eligible GitHub activity observations are available for this analysis date.', 'muted'));
+  else repository.append(node('p', 'No GitHub activity observations for this analysis date.', 'muted'));
   const verified = node('section');
   if (!REPOSITORY_METRICS.some(([key]) => measured(features[key]))) {
-    verified.append(node('strong', 'Verified repository measurements unavailable.'),
-      node('p', 'The counts require enough source information to verify repository activity for the analysis date.', 'muted'));
+    verified.append(node('p', 'Verified repository measurements: unavailable for this analysis date.', 'muted'));
   } else {
     verified.append(node('h4', 'Verified repository measurements'), node('p', 'These measurements describe the linked repository.', 'muted'));
     if (measured(features.contributor_count_12m)) {
@@ -921,6 +1068,26 @@ function renderDataQuality(job) {
     node('p', 'Data can be collected without enough coverage to calculate a measurement. Record counts here refer to measurement records.', 'muted'), table);
 }
 
+const TOPIC_SHORT = {
+  maintenance_lifecycle: 'Maintenance', functional_trend_demand: 'Features & adoption', alternatives_migration: 'Alternatives',
+};
+
+const topicSourceBars = (routing) => renderBars(Object.keys(SPECIALISTS).map((kind) => {
+  const decision = routing?.find((item) => item.agent_kind === kind);
+  return { label: TOPIC_SHORT[kind], value: decision ? (decision.should_run ? decision.selected_source_count ?? null : 0) : null };
+}), 'Sources ready for AI analysis, by topic.');
+
+function topicFindingBars(result, grounded) {
+  return renderBars(Object.keys(SPECIALISTS).map((kind) => {
+    const specialist = result.specialists?.find((item) => item.agent_kind === kind);
+    return { label: TOPIC_SHORT[kind], value: specialist ? (grounded.get(specialist) || []).length : null };
+  }), 'Findings with supporting sources, by topic.');
+}
+
+// Evidence timing relative to the cutoff: ok = available by then, partial = after it, missing = not verifiable.
+const timingState = (receipt, historical) => receipt.temporal_state === 'after_cutoff' ? 'partial'
+  : historical && receipt.temporal_state ? 'missing' : 'ok';
+
 function readiness(decision) {
   if (decision?.should_run) return 'Ready for AI analysis';
   if (decision?.reason_code === 'no_relevant_evidence') return 'No relevant sources collected for this topic';
@@ -935,16 +1102,18 @@ function renderResearchPreview(preview, running) {
     container.append(node('p', 'Available analysis topics could not be determined.', 'muted'));
     return;
   }
-  const panels = node('div', null, 'research-panels');
+  const chips = node('div', null, 'topic-chips');
   for (const [kind, name] of Object.entries(SPECIALISTS)) {
     const decision = preview.routing.find((item) => item.agent_kind === kind);
-    const panel = node('article', null, 'research-specialist');
     const status = preview.provider_configured === false ? 'AI analysis unavailable'
       : running && decision?.should_run ? 'Selected for analysis' : readiness(decision);
-    panel.append(node('h4', name), pill(status, decision?.should_run ? 'accent' : 'neutral'));
-    panels.append(panel);
+    const state = preview.provider_configured === false ? 'missing' : decision?.should_run ? 'ok' : 'missing';
+    const chip = node('span', null, 'topic-chip state-item ' + state);
+    chip.title = name + ': ' + status;
+    chip.append(stateIcon(state), node('span', TOPIC_SHORT[kind]));
+    chips.append(chip);
   }
-  container.append(panels);
+  container.append(chips, topicSourceBars(preview.routing));
 }
 
 function specialistStatus(specialist, routing, execution, findings, calls) {
@@ -1031,19 +1200,22 @@ function evidenceWarnings(evidence, historical) {
 }
 
 function appendFindings(panel, items, historical) {
-  const warnings = items.map(({ evidence }) => evidenceWarnings(evidence, historical));
-  const shared = warnings.length > 1
-    ? warnings[0].filter((warning) => !/^(?:Some |We cannot confirm that all)/.test(warning)
-      && warnings.every((entry) => entry.includes(warning))) : [];
-  if (shared.length) panel.append(node('p', shared.join(' '), 'finding-qualifier'));
-  for (const [index, { insight, evidence }] of items.entries()) {
+  for (const { insight, evidence } of items) {
     const finding = node('div', null, 'research-finding');
-    finding.append(node('p', evidenceText(insight.statement, evidence)),
-      node('p', evidenceText(insight.limitation, evidence), 'muted'));
-    const individual = warnings[index].filter((warning) => !shared.includes(warning));
-    if (individual.length) finding.append(node('p', individual.join(' '), 'finding-qualifier'));
-    const labels = [...new Set(evidence.map(({ source }) => EVIDENCE_LABELS[source?.native_record_type]).filter(Boolean))];
-    const details = disclosure((labels.length ? labels.join(' · ') + ' · ' : '') + 'View evidence');
+    finding.append(node('p', evidenceText(insight.statement, evidence), 'finding-statement'));
+    const tags = node('div', null, 'finding-tags');
+    for (const label of new Set(evidence.map(({ source }) => EVIDENCE_LABELS[source?.native_record_type]).filter(Boolean))) {
+      tags.append(pill(label, 'neutral'));
+    }
+    const states = new Set(evidence.map(({ receipt }) => timingState(receipt, historical)));
+    if (states.has('partial')) tags.append(pill('After cutoff', 'warning'));
+    if (states.has('missing')) tags.append(pill('Date unverified', 'neutral'));
+    if (evidence.some(({ source }) => source?.context_scope === 'repository')) tags.append(pill('Repository-wide', 'neutral'));
+    if (tags.childElementCount) finding.append(tags);
+    const details = disclosure('Evidence (' + evidence.length + ')');
+    if (insight.limitation) details.append(node('p', evidenceText(insight.limitation, evidence), 'muted'));
+    const warnings = evidenceWarnings(evidence, historical);
+    if (warnings.length) details.append(node('p', warnings.join(' '), 'finding-qualifier'));
     for (const { receipt, source } of evidence) {
       const item = node('div', null, 'research-receipt');
       renderCitation(item, receipt, source);
@@ -1068,7 +1240,6 @@ function renderMaintenanceInsights(entry, grounded) {
     panel.append(pill(status.label, items.length ? 'accent' : 'neutral'));
     if (status.message) panel.append(node('p', status.message, 'muted'));
     if (items.length) {
-      panel.append(node('p', 'These AI findings come from collected sources. Official notices are verified separately.', 'muted'));
       appendFindings(panel, items.slice(0, 3), isHistorical(entry));
     }
   } else {
@@ -1153,14 +1324,31 @@ function renderResearch(research, timings, grounded, historical) {
   const topics = specialists.map((specialist) => researchTopic(research, specialist, grounded));
   const totals = { findings: 0, empty: 0, errors: 0, skipped: 0 };
   for (const topic of topics) totals[topic.status.kind] += 1;
-  const status = node('div', null, 'research-summary');
-  status.append(node('strong', count(distinct.size) + (distinct.size === 1 ? ' finding' : ' findings')
-    + ' with supporting sources'),
-    node('p', [
-      [totals.findings, 'with useful findings'], [totals.empty, 'without supported findings'],
-      [totals.errors, 'with errors'], [totals.skipped, 'not analyzed'],
-    ].filter(([value]) => value).map(([value, label]) => value + (value === 1 ? ' topic ' : ' topics ') + label).join(' · '), 'muted'));
-  container.append(status);
+  const cited = new Set();
+  const timing = { ok: 0, partial: 0, missing: 0 };
+  for (const items of grounded.values()) {
+    for (const { evidence } of items) {
+      for (const { receipt } of evidence) {
+        cited.add(receipt.source_ref);
+        timing[timingState(receipt, historical)] += 1;
+      }
+    }
+  }
+  const kpis = node('div', null, 'kpi-grid');
+  kpis.append(kpi('Findings', count(distinct.size)), kpi('Topics with findings', totals.findings + ' / ' + topics.length),
+    kpi('Sources cited', count(cited.size)), kpi('Analysis time', duration(timings?.research_total_duration_ms)));
+  const charts = node('div', null, 'ai-charts');
+  const byTopic = node('section');
+  byTopic.append(node('h4', 'Findings by topic'), topicFindingBars(research, grounded));
+  const byTime = node('section');
+  byTime.append(node('h4', 'Evidence vs. cutoff'), segmentChart([
+    { label: 'Available by cutoff', value: timing.ok, state: 'ok' },
+    { label: 'After cutoff · context only', value: timing.partial, state: 'partial' },
+    { label: 'Date not verifiable', value: timing.missing, state: 'missing' },
+  ], 'Cited evidence by availability'));
+  charts.append(byTopic, byTime);
+  container.append(kpis, charts);
+  const more = disclosure('More details');
   const usefulGaps = new Set();
   const suggestedChecks = new Map();
   const summary = node('div', null, 'overview-facts');
@@ -1197,11 +1385,13 @@ function renderResearch(research, timings, grounded, historical) {
     if (specialist.request_id) diagnostic.append(row('Request ID', specialist.request_id));
     if (run?.error_code || specialist.error_code) diagnostic.append(row('Error code', run?.error_code || specialist.error_code));
     diagnostics.append(diagnostic);
-    panel.append(node('h4', name), pill(status.label, status.kind === 'errors' ? 'error' : 'neutral'));
-    if (kind === 'functional_trend_demand' && items.length) {
-      panel.append(node('p', 'Documented features explain what a package can do. Adoption claims require usage evidence.', 'muted'));
-    }
-    if (status.message) panel.append(node('p', status.message, 'muted'));
+    const header = node('div', null, 'topic-header');
+    const state = status.kind === 'findings' ? 'ok' : status.kind === 'errors' ? 'partial' : 'missing';
+    header.append(stateIcon(state), node('h4', name), node('strong', count(items.length), 'topic-count'));
+    header.className += ' state-item ' + state;
+    panel.append(header);
+    if (status.kind !== 'findings' || status.message) panel.append(pill(status.label, status.kind === 'errors' ? 'error' : 'neutral'));
+    if (status.message && status.kind !== 'findings') panel.append(node('p', status.message, 'muted'));
     if (status.kind === 'findings' || status.kind === 'empty') {
       for (const gap of specialist.information_gaps || []) {
         if (gap.missing_information) usefulGaps.add(gap.missing_information);
@@ -1220,6 +1410,7 @@ function renderResearch(research, timings, grounded, historical) {
   ]) {
     if (!entries.length) continue;
     const detail = disclosure(title);
+    more.append(detail);
     const list = node('ul');
     for (const [label, reason] of entries) {
       const item = node('li', label);
@@ -1227,16 +1418,16 @@ function renderResearch(research, timings, grounded, historical) {
       list.append(item);
     }
     detail.append(list);
-    container.append(detail);
   }
-  container.append(diagnostics);
+  more.append(diagnostics);
   if (research.limitations?.length) {
     const limitations = disclosure('Research limitations');
     const list = node('ul', null, 'limitations');
     for (const message of new Set(research.limitations)) list.append(node('li', message));
     limitations.append(list);
-    container.append(limitations);
+    more.append(limitations);
   }
+  container.append(more);
   const download = node('button', 'Download research JSON', 'secondary');
   download.type = 'button';
   download.addEventListener('click', () => downloadJson(research, 'reposeer-' + research.analysis_run_id + '-research.json'));
@@ -1323,7 +1514,13 @@ function renderResearchWorkspace(entry) {
   const findingCount = [...grounded.values()].reduce((sum, items) => sum + items.length, 0);
   const message = supported ? researchMessage(entry, findingCount) : AI_UNSUPPORTED;
   const overviewStatus = $('overview-research-status');
-  if (overviewStatus) overviewStatus.textContent = message || 'Explore maintenance, functionality and alternatives using the collected evidence.';
+  if (overviewStatus) overviewStatus.textContent = displayedResult && findingCount ? ''
+    : message || 'Maintenance, features and alternatives from collected evidence.';
+  const overviewChart = $('overview-research-chart');
+  if (overviewChart) {
+    overviewChart.replaceChildren(...(!supported ? [] : displayedResult ? [topicFindingBars(state.result, grounded)]
+      : [topicSourceBars(preview?.routing)]));
+  }
   const progress = $('research-progress');
   if (progress.textContent !== message) progress.textContent = message;
 

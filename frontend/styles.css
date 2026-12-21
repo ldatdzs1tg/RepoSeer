@@ -451,21 +451,85 @@ td small { display: block; }
 }
 
 /* Result (verdict) card: Prediction / Known status / No score */
-.verdict-card { display: grid; gap: 8px; margin-bottom: 16px; border-left: 5px solid var(--border); }
+.verdict-card {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 12px 28px;
+  margin-bottom: 16px; border-left: 5px solid var(--border);
+}
 .verdict-card[data-tone='danger'] { border-left-color: var(--danger); }
 .verdict-card[data-tone='warning'] { border-left-color: var(--warning); }
 .verdict-card[data-tone='success'] { border-left-color: var(--success); }
 .verdict-card[data-tone='neutral'] { border-left-color: var(--muted); }
+.verdict-visual { display: grid; place-items: center; }
+.verdict-body { display: grid; gap: 8px; min-width: 0; }
 .verdict-title { display: flex; flex-wrap: wrap; gap: 6px; }
 .verdict-headline { font-size: clamp(19px, 2.2vw, 26px); line-height: 1.25; letter-spacing: -.03em; font-weight: 800; }
-.verdict-card p { max-width: 75ch; }
-.verdict-bar { width: 100%; max-width: 420px; height: 12px; border-radius: 999px; background: var(--surface-muted); border: 1px solid var(--border); overflow: hidden; }
-.verdict-bar-fill { display: block; height: 100%; border-radius: inherit; background: var(--muted); }
-.verdict-card[data-tone='danger'] .verdict-bar-fill { background: var(--danger); }
-.verdict-card[data-tone='warning'] .verdict-bar-fill { background: var(--warning); }
-.verdict-card[data-tone='success'] .verdict-bar-fill { background: var(--success); }
-[role='tab'][hidden] { display: none; }
+.verdict-body p { max-width: 60ch; }
+.verdict-dates { display: flex; flex-wrap: wrap; gap: 6px; }
+.verdict-dates span { padding: 2px 9px; border-radius: 6px; background: var(--surface-muted); color: var(--secondary); font-size: 12px; font-weight: 600; }
 .report-status > strong { font-size: 15px; color: var(--text); }
+@media (max-width: 720px) { .verdict-card { grid-template-columns: minmax(0, 1fr); } }
+
+/* Gauge */
+.gauge { width: 200px; max-width: 100%; height: auto; overflow: visible; }
+.gauge-track, .gauge-value { fill: none; stroke-width: 16; stroke-linecap: round; }
+.gauge-track { stroke: var(--surface-muted); }
+.gauge-value { stroke: var(--muted); }
+.gauge[data-tone='danger'] .gauge-value { stroke: var(--danger); }
+.gauge[data-tone='warning'] .gauge-value { stroke: var(--warning); }
+.gauge[data-tone='success'] .gauge-value { stroke: var(--success); }
+.gauge-centre { font-size: 32px; font-weight: 800; letter-spacing: -.04em; fill: var(--text); font-variant-numeric: tabular-nums; }
+.gauge-tick { font-size: 10px; fill: var(--muted); }
+
+/* Known-status timeline */
+.status-timeline { width: 340px; max-width: 100%; height: auto; overflow: visible; }
+.timeline-axis { stroke: var(--border); stroke-width: 2; }
+.timeline-window { fill: var(--primary-soft); stroke: var(--primary-border); }
+.timeline-window-label { font-size: 10px; font-weight: 700; fill: var(--primary-text); }
+.timeline-mark { fill: var(--secondary); stroke: var(--surface); stroke-width: 2; }
+.status-timeline[data-tone='danger'] .timeline-mark.end { fill: var(--danger); }
+.status-timeline[data-tone='warning'] .timeline-mark.end { fill: var(--warning); }
+.timeline-leader { stroke: var(--border); stroke-width: 1; }
+.timeline-cutoff { stroke: var(--text); stroke-width: 2; stroke-dasharray: 3 3; }
+.timeline-label { font-size: 11px; font-weight: 700; fill: var(--text); }
+.timeline-date { font-size: 10px; fill: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* State lists (icon + label + value), coverage ring, segment bar */
+.state-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; }
+.state-item { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 8px; align-items: center; font-size: 13px; }
+.state-item > strong { font-size: 12px; font-weight: 600; color: var(--secondary); text-align: end; }
+.state-icon {
+  display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%;
+  font-size: 11px; font-weight: 800; line-height: 1; background: var(--surface-muted); color: var(--muted);
+}
+.state-item.ok .state-icon { background: var(--success-soft); color: var(--success); }
+.state-item.partial .state-icon { background: var(--warning-soft); color: var(--warning); }
+.coverage-chart { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 16px; align-items: center; margin: 8px 0 12px; }
+.coverage-ring { width: 84px; height: 84px; }
+.coverage-seg { fill: none; stroke-width: 10; stroke: var(--border); }
+.coverage-seg.ok { stroke: var(--success); }
+.coverage-seg.partial { stroke: var(--warning); }
+.coverage-count { font-size: 16px; font-weight: 800; fill: var(--text); }
+.segment-chart { margin: 8px 0; }
+.segment-bar { display: flex; gap: 2px; height: 14px; margin-bottom: 10px; border-radius: 4px; overflow: hidden; }
+.segment { min-width: 6px; background: var(--border); }
+.segment.ok { background: var(--success); }
+.segment.partial { background: var(--warning); }
+
+/* KPI tiles */
+.kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); gap: 8px; margin: 8px 0 14px; }
+.kpi { display: grid; gap: 2px; padding: 10px 12px; border-radius: 9px; background: var(--surface-muted); }
+.kpi strong { font-size: 22px; line-height: 1.15; font-weight: 800; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+.kpi span { font-size: 12px; color: var(--secondary); }
+
+/* AI Insights */
+.ai-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px 24px; margin-bottom: 14px; }
+.topic-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
+.topic-chip { display: inline-grid; grid-template-columns: 18px auto; padding: 3px 10px 3px 4px; border: 1px solid var(--border); border-radius: 999px; font-size: 12px; font-weight: 700; }
+.topic-header { margin-bottom: 6px; }
+.topic-header h4 { margin: 0; }
+.topic-count { font-size: 18px !important; color: var(--text) !important; }
+.finding-statement { font-weight: 650; }
+.finding-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 
 /* First-run server notice */
 .server-notice {
