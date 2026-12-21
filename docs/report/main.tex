@@ -1,0 +1,542 @@
+% Compile this file with XeLaTeX on Overleaf (bibliography: references.bib, BibTeX).
+\documentclass[12pt,a4paper]{report}
+
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{fontspec}
+\setmainfont{TeX Gyre Termes}
+\usepackage[english]{babel}
+\usepackage{microtype}
+\usepackage{setspace}
+\onehalfspacing
+\usepackage{graphicx}
+\usepackage{booktabs,longtable,array,tabularx,multirow}
+\usepackage{amsmath,amssymb}
+\usepackage[table]{xcolor}
+\usepackage{enumitem}
+\usepackage{hyperref}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,shapes.geometric,fit,backgrounds,calc}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+
+\hypersetup{colorlinks=true,linkcolor=black,citecolor=black,urlcolor=blue}
+\setcounter{secnumdepth}{3}
+\setcounter{tocdepth}{2}
+\newcommand{\project}{RepoSeer}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+% Shared TikZ styles for every diagram in the report.
+\tikzset{
+  stage/.style={draw, rounded corners=3pt, align=center, text width=#1, minimum height=1.05cm, font=\small, fill=blue!7},
+  stage/.default=6.2cm,
+  data/.style={stage=#1, fill=green!8},
+  data/.default=6.2cm,
+  model/.style={stage=#1, fill=orange!12},
+  model/.default=6.2cm,
+  optional/.style={stage=#1, fill=yellow!14, dashed},
+  optional/.default=6.2cm,
+  stop/.style={draw, rounded corners=3pt, align=center, text width=#1, minimum height=1.05cm, font=\small, fill=gray!12},
+  stop/.default=3.6cm,
+  decision/.style={draw, diamond, aspect=2.6, align=center, inner sep=1pt, font=\small, fill=red!6},
+  flow/.style={-{Stealth[length=2.4mm]}, thick},
+  note/.style={font=\footnotesize\itshape, align=left, text width=#1},
+  note/.default=4.2cm,
+}
+
+\begin{document}
+
+%======================================================================
+\begin{titlepage}
+  \centering
+  {\large \textbf{HANOI UNIVERSITY OF SCIENCE AND TECHNOLOGY}\par}
+  \vspace{0.3cm}
+  {\large \textbf{INTRODUCTION TO DATA SCIENCE}\par}
+  \vfill
+  {\Large \textbf{PROJECT REPORT}\par}
+  \vspace{0.7cm}
+  {\LARGE \textbf{\project{}: Early Prediction of PyPI Package Maintenance Abandonment and Dependency Impact}\par}
+  \vspace{1cm}
+  \begin{tabular}{rl}
+    Group: & 01 \\
+    Instructor: & Nguyen Duc Anh \\
+    Source repository: & \url{https://github.com/ldatdzs1tg/RepoSeer} \\
+    Semester: & 2026.1 \\
+  \end{tabular}
+  \vfill
+  {Hanoi, \today\par}
+\end{titlepage}
+
+\pagenumbering{roman}
+\chapter*{Abstract}
+\addcontentsline{toc}{chapter}{Abstract}
+Developers who depend on a PyPI package need to know, \emph{before} it happens, whether its maintenance is likely to stop. \project{} estimates the probability that a PyPI package will be officially confirmed as no longer maintained within 12 calendar months after a chosen date (the \emph{cutoff}). Earlier work predicts abandonment of GitHub \emph{repositories}, labels it with archive flags or abandonment statements found in current documentation, and evaluates on a random split. These choices let future information leak into training and evaluation, and they do not match the unit that a developer actually installs. \project{} instead predicts at the level of a package at a historical cutoff, uses only evidence that existed at that cutoff, requires verified package-specific outcomes, separates training, validation and test data by time and by related repositories, and abstains with an explicit reason when evidence is insufficient. In an internally reviewed cohort of 1,237 labeled package--cutoff snapshots, six release-history features and a calibrated gradient-boosting classifier achieved 0.934 average precision, 0.866 precision, 0.845 recall and a Brier score of 0.106 on 411 held-out snapshots from 2024, compared with 0.883, 0.814, 0.767 and 0.144 for our logistic-regression baseline. An offline replay returned a probability for 411 of 438 requests; the remaining requests correctly received a known status or a reasoned no-score result. A browser interface presents each report together with observed release activity and a separately requested, quotation-checked AI research summary that cannot change the probability. These are retrospective results on a reviewed, class-balanced cohort; prospective calibration remains future work.
+
+\tableofcontents
+\clearpage
+\pagenumbering{arabic}
+
+%======================================================================
+\chapter{Introduction}
+
+\section{Why this project?}
+PyPI packages are reused as direct and transitive dependencies. When maintenance ends, downstream users face unresolved defects, unpatched vulnerabilities, compatibility problems and migration effort. Early warning is therefore valuable, but inactivity alone is ambiguous: a mature library can be stable without frequent commits or releases, and one archived repository may contain several packages with different support histories. A defensible warning needs \emph{package-specific} evidence and the date at which that evidence was actually available.
+
+\project{} separates three questions that existing tools tend to mix:
+\begin{enumerate}[leftmargin=*]
+  \item What could be observed about the package at a historical cutoff?
+  \item What official maintenance outcome was later verified for that package?
+  \item Can a fitted model estimate the risk for that snapshot from (1) alone?
+\end{enumerate}
+Keeping these questions apart prevents a future announcement from leaking into an earlier prediction and prevents an unverified search hit from becoming a training label.
+
+The unit of analysis is a \textbf{PyPI package at a cutoff time}, $(\texttt{package\_id},\texttt{cutoff\_at})$, rather than a GitHub repository. One repository can publish several packages, and one package can be observed at several cutoffs. The system therefore keeps a versioned package--repository mapping and groups related packages and repositories so that they never appear on both sides of an evaluation split.
+
+\section{Problem overview}
+For a package $p$ whose official maintenance outcome is unresolved at cutoff $t$, the target is
+\[
+  P\bigl(Y_{p,t}=1 \mid X_{p,t}\bigr),
+\]
+where $Y_{p,t}=1$ denotes verified, package-specific maintenance cessation that takes effect in $(t,\,t+12\text{ calendar months}]$. A negative requires reviewed evidence of continuing maintenance and complete follow-up through the horizon; unresolved cases remain unknown and do not enter supervised fitting. The feature vector $X_{p,t}$ may use only sources whose identity and availability are established at or before $t$. Event time, publication time, retrieval time and label-availability time are recorded separately.
+
+This is a prediction of \emph{confirmed} cessation, not a claim to detect every silently abandoned project. If an official cessation or scheduled end-of-life was already known at $t$, the system returns that \emph{known status} without a probability. If the package--repository mapping, source coverage or model eligibility is insufficient, it returns a \emph{no-score} result with an explicit reason. GitHub activity, external documents and AI-agent statements can help interpretation, but none of them automatically becomes ground truth or changes a frozen risk estimate.
+
+\section{Objectives and scope}
+\begin{itemize}[leftmargin=*]
+  \item Collect PyPI, GitHub and external observations with raw records, stable identities, retrieval times and content lineage; normalize and deduplicate without erasing provenance.
+  \item Build cutoff-safe features, keep ``missing'' distinct from ``zero'', and require reviewed evidence for every positive and negative label.
+  \item Compare a constant baseline, our logistic-regression baseline and two non-linear models on chronological, repository-disjoint splits, with calibration and alert threshold fixed before the test set is opened.
+  \item Return a typed report that distinguishes a \emph{prediction}, an officially \emph{known status} and a \emph{no-score} result, and present it in a browser interface together with observed release activity.
+  \item Offer separate, cited research from three specialist AI agents, and define an optional enhanced path that may use external evidence only after its own quality gates pass.
+\end{itemize}
+
+The empirical comparison is retrospective and uses six release-history inputs from a reviewed cohort. Historically verified repository activity and external or agent-derived signals are not part of that comparison.
+
+\section{Contributions}
+\begin{enumerate}[leftmargin=*]
+  \item A \textbf{package-level, cutoff-anchored problem formulation} with three explicit output types (prediction, known status, no score) instead of a single forced score.
+  \item A \textbf{leakage-controlled evaluation protocol}: chronological windows, purging of outcome windows that cross a split boundary, and isolation of connected package--repository groups.
+  \item An \textbf{evidence-first labeling rule}: a positive needs official, package-specific cessation evidence effective inside the horizon; a negative needs verified maintenance and full follow-up; everything else stays unknown.
+  \item A \textbf{working end-to-end system} (collection, features, model, typed report, web interface and grounded AI research) in which AI output is strictly supplementary.
+\end{enumerate}
+
+%======================================================================
+\chapter{Literature Research}
+
+\section{Related work and the reference study}
+We use Xu et al., \emph{Predicting Abandonment of Open Source Software Projects with An Integrated Feature Framework} \citep{baselinepaper}, as the reference study. It studies non-fork GitHub repositories created 2011--2025 with at least 32 stars (115,466 repositories, of which 57,733 are labeled abandoned). A repository is labeled abandoned if GitHub marks it as archived or if its documentation contains an unambiguous abandonment statement; labels are produced with keyword retrieval, manual annotation, a SetFit classifier and LLM-assisted review. Four feature families are used: surface activity, user-centric influence from a time-aware user--repository graph, maintainer recency and response latency, and project-evolution features. The main model is an XGBoost accelerated failure-time (AFT) survival model evaluated with Harrell's and Uno's C-index (0.846 for the full feature set) on a random 80/20 split. For an openEuler deployment it uses a gradient-boosted survival classifier with a 1 July 2018 reference date and a six-month horizon, reporting 0.9857 accuracy, 1.0 precision and 0.8049 C-index. These figures belong to the paper's setting and are not \project{} results.
+
+\section{Limitations of the reference approach}
+\label{sec:limitations}
+The reference study is a strong starting point, but five of its design choices make it unsuitable for the question a package user asks: \emph{``Should I worry about this dependency now?''}
+
+\begin{enumerate}[leftmargin=*,label=\textbf{L\arabic*.}]
+  \item \textbf{Wrong unit of decision.} Developers install packages, not repositories. A monorepo can host many packages with different lifecycles; a package can move to a new repository. Repository-level labels mislabel both cases.
+  \item \textbf{Labels that may not mean ``abandoned'' and may come from the future.} An archived flag can reflect a move, a rename or a finished project; an abandonment statement read from \emph{today's} README may have been written years after the reference date. Without the publication and effective dates of the evidence, the label can leak future knowledge, and keyword or LLM classifiers can turn an unverified hint into ground truth.
+  \item \textbf{Random split leaks time and identity.} A random 80/20 split trains on later years and tests on earlier ones, and lets forks, migrated repositories or sibling packages of the same project appear on both sides. Both effects make reported accuracy optimistic.
+  \item \textbf{Features observed now, used as if observed then.} Current API snapshots (stars, contributors, archived status) do not show what was visible at the reference date. Unobserved activity is also easily treated as zero activity.
+  \item \textbf{A ranking metric is not a usable warning.} The C-index measures ordering only. A user needs a calibrated probability, a fixed alert threshold with known precision and recall, and an honest ``I don't know'' when data are missing; the reference pipeline always outputs a score.
+\end{enumerate}
+
+\section{Why we propose a new method}
+Each component of \project{} answers one limitation above:
+
+\begin{table}[H]
+\centering
+\caption{How the proposed design addresses each limitation of the reference approach.}
+\label{tab:fix}
+\begin{tabularx}{\textwidth}{@{}p{0.9cm}YY@{}}
+\toprule
+& Reference approach & \project{} solution \\
+\midrule
+L1 & GitHub repository & Package at a cutoff, with a verified, versioned package--repository mapping \\
+L2 & Archived flag or statement in current documentation & Official, package-specific cessation evidence whose author, scope, announcement date and effective date are checked; unclear cases stay unknown \\
+L3 & Random 80/20 split & Train $<2022$, validation 2022--2023, test 2024; outcome windows crossing a boundary are purged; connected package--repository groups never cross splits \\
+L4 & Current snapshot features & Only sources available by the cutoff; ``missing'' kept separate from a verified ``zero'' \\
+L5 & C-index of a survival model, always a score & Calibrated probability, a threshold frozen on validation, average precision/precision/recall/Brier on a held-out year, and explicit known-status and no-score outputs \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The cost of this rigor is a smaller labeled dataset: verified package-level outcomes are expensive to obtain, and many candidates remain unknown. We accept this trade-off because a large but leaky dataset produces numbers that would not hold when the tool is used on real dependencies.
+
+\section{Data sources}
+PyPI supplies package identity, release history and package descriptions. GitHub supplies repository identity, metadata, releases, commits, issues, pull requests and contributors through the REST API, and historical events through GH Archive. Hacker News, DEV.to, Stack Exchange, RSS and bounded web crawling provide candidate external context. Dependency and vulnerability sources (deps.dev, OSV) are planned extensions and are not used in the reported results. The pipeline distinguishes discovery candidates from crawled documents and from verified evidence; every observation keeps its source, URL, retrieval time, availability status and raw-record lineage. A current observation is never treated as proof that the same content was available at an earlier cutoff.
+
+The implementation uses Python, Pydantic, HTTPX, Polars, JSONL, Parquet and DuckDB \citep{reposeer}; models are fitted with scikit-learn \citep{sklearn} and XGBoost \citep{xgboost}.
+
+%======================================================================
+\chapter{Data Preparation}
+
+\section{Data collection and storage}
+Figure~\ref{fig:data-flow} summarizes the data flow. Raw responses are appended to JSONL files so that original payloads and provenance are never overwritten. Normalized tables are written as Parquet and queried with DuckDB or Polars. For the historical study, each package cutoff is linked to a repository identity using package-specific PyPI metadata and historical GitHub events, and the review process keeps source receipts, checksums, cutoff times, horizon ends and label-availability times.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=0.55cm and 0.5cm]
+  \node[data=3.3cm] (src) {\textbf{Sources}\\PyPI, GitHub API,\\GH Archive, web};
+  \node[data=3.3cm, right=of src] (raw) {\textbf{Raw store}\\append-only JSONL\\+ retrieval time};
+  \node[data=3.3cm, right=of raw] (norm) {\textbf{Normalize \& dedup}\\stable IDs, hashes,\\provenance kept};
+  \node[data=3.3cm, below=1.0cm of norm] (pq) {\textbf{Processed tables}\\7 Parquet datasets};
+  \node[data=3.3cm, left=of pq] (hist) {\textbf{Historical dataset}\\cutoff-safe features\\+ reviewed labels};
+  \node[model=3.3cm, left=of hist] (mod) {\textbf{Model training}\\time-split, grouped};
+  \draw[flow] (src) -- (raw);
+  \draw[flow] (raw) -- (norm);
+  \draw[flow] (norm) -- (pq);
+  \draw[flow] (pq) -- (hist);
+  \draw[flow] (hist) -- (mod);
+\end{tikzpicture}
+\caption{Data flow from upstream sources to the training dataset.}
+\label{fig:data-flow}
+\end{figure}
+
+\section{Data processing and quality controls}
+Raw records are validated against the input schema before processing. GitHub repositories are identified by their stable numeric IDs, not by names that can change. An external document is identified by its canonical URL, and a SHA-256 content hash identifies each captured revision. Reprocessing an identical record does not create a new observation; conflicting records with the same raw ID raise an error. Deduplicated views keep each observation's source, collection run, retrieval time and raw record ID, and identical content at different URLs is linked rather than discarded.
+
+Rejected observations are kept apart from valid records. For each verified target, relevance rules inspect substantive package mentions and links and record the document as relevant, irrelevant or unresolved; supporting passages are verified against the exact captured revision. A publication date describes the source item, whereas a retrieval timestamp records when the pipeline observed a revision. Using that revision at a historical cutoff requires separate evidence that it was available by then.
+
+For historical features, \project{} checks the repository link declared in the package's PyPI distribution metadata and corroborates the numeric GitHub repository ID with an event from a verified, pinned GH Archive file; both must be available by the cutoff. Before computing release features, it checks that PyPI and historical mirror records account for the full release history up to the cutoff, including the first upload. When repository-activity coverage cannot be verified, the corresponding features stay missing; a zero is recorded only when verified coverage supports it.
+
+\section{Exploratory data analysis}
+A frozen screening registry contains 100,987 PyPI packages, of which 54,440 have an observed historical distribution before their relevant cutoff. The reviewed evaluation cohort contains 1,237 eligible package--cutoff snapshots from 1,237 distinct repository groups: 616 positive (cessation) and 621 negative (maintained) outcomes. The feature schema supports six release-history and eight repository-activity variables; only the six release-history variables had verified historical coverage for this cohort (Table~\ref{tab:features}).
+
+\begin{table}[H]
+\centering
+\caption{Dataset statistics of the reviewed study cohort.}
+\begin{tabular}{lr}
+\toprule
+Metric & Value \\
+\midrule
+Frozen screening registry & 100,987 packages \\
+Historical distributions observed before cutoff & 54,440 packages \\
+Reviewed evaluation snapshots & 1,237 \\
+Distinct repository groups & 1,237 \\
+Positive / negative outcomes & 616 / 621 \\
+Release-history features with verified coverage & 6 of 6 \\
+Repository-activity features with verified coverage & 0 of 8 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{The six release-history features (computed only from releases uploaded at or before the cutoff).}
+\label{tab:features}
+\begin{tabularx}{\textwidth}{@{}lY@{}}
+\toprule
+Feature & Meaning \\
+\midrule
+\texttt{package\_age\_days} & Days from the first PyPI upload to the cutoff \\
+\texttt{releases\_total} & Number of distinct versions released by the cutoff \\
+\texttt{days\_since\_latest\_release} & Days between the latest release and the cutoff \\
+\texttt{release\_count\_3m/6m/12m} & New versions in the 3, 6 and 12 calendar months before the cutoff \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The cohort was selected for review and is nearly balanced (50.1\% positives in the test year). Real-world cessation is much rarer, so precision on a deployment population will be lower than on this cohort (Section~\ref{sec:threats}).
+
+%======================================================================
+\chapter{Problem Formulation}
+
+\section{Input and output}
+The input is a normalized package identifier, for example \texttt{pypi:<name>}, and a cutoff time. The output is a \textbf{final report} containing the package--repository mapping, data coverage, provenance, and exactly one of: a calibrated prediction, an already-abandoned status, a scheduled-cessation status, an unresolved mapping, insufficient evidence, or a failure. A probability appears only in the prediction branch.
+
+\section{Label definition and temporal constraints}
+\label{sec:label-temporal-constraints}
+For a package $p$ with a verified package--repository mapping at cutoff $t$, let $t_h=t\oplus 12$ calendar months be the horizon end. The observation window is $(t,t_h]$ in UTC (Figure~\ref{fig:timeline}).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1.15cm]
+  \draw[thick,-{Stealth}] (0,0) -- (12.6,0) node[right]{time};
+  \fill[blue!10] (0.3,-0.35) rectangle (5,0.35);
+  \fill[orange!15] (5,-0.35) rectangle (10.6,0.35);
+  \node[font=\small] at (2.65,0.65) {features use only this};
+  \node[font=\small] at (7.8,0.65) {outcome window (12 months)};
+  \draw[thick] (5,-0.5) -- (5,0.5) node[above=8pt]{cutoff $t$};
+  \draw[thick] (10.6,-0.5) -- (10.6,0.5) node[above=8pt]{$t_h$};
+  \draw[thick,red] (11.8,-0.5) -- (11.8,0.5);
+  \node[font=\small,red,below] at (11.8,-0.5) {label available};
+  \node[font=\footnotesize,align=center,below] at (2.65,-0.45) {releases, mapping,\\verified activity};
+  \node[font=\footnotesize,align=center,below] at (7.8,-0.45) {cessation event? release?\\(never used as a feature)};
+\end{tikzpicture}
+\caption{The three dates of every snapshot. A release inside the outcome window can prove a negative label but is excluded from the features.}
+\label{fig:timeline}
+\end{figure}
+
+\begin{description}[leftmargin=*,style=nextline]
+  \item[Positive, $Y_{p,t}=1$] A review verifies that maintenance of the exact package ceased with effect in $(t,t_h]$, checking the source revision, maintainer authority, package scope, announcement and effective dates, and any revocation. A repository archive or a move to a successor qualifies only when the evidence establishes cessation for that package.
+  \item[Negative, $Y_{p,t}=0$] A completed review of the full horizon finds qualifying maintenance evidence, such as a verified release of the exact package, and no confirmed cessation.
+  \item[Unknown] Evidence is incomplete, ambiguous or silent, or the window has not ended. Unknown cases are excluded from fitting and evaluation; silence is never treated as abandonment.
+\end{description}
+
+Packages with a cessation or scheduled plan already in force at $t$ receive the corresponding known status instead of a prediction. For example, the release of \texttt{zarr-checksum} 0.4.6 on 31 March 2025 supports the negative outcome for the 31 March 2024 cutoff; that release belongs to the outcome window and is excluded from the cutoff features.
+
+A positive becomes usable once the event is effective and its evidence is verified; a negative only after the horizon has ended and follow-up is complete. Before fitting, model selection or scoring, the split audit checks horizon maturity and label availability, purges rows whose outcome window reaches the next split, and keeps linked packages, repositories and shared outcome events together.
+
+%======================================================================
+\chapter{Method}
+
+\section{System overview}
+Figure~\ref{fig:pipeline} shows the analysis pipeline using descriptive stage names. Table~\ref{tab:glossary} maps these names to the internal component codes (D01--D13) used in the source repository, so that readers can locate the code without needing the codes to read the report.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=0.48cm]
+  \node[stage] (in) {\textbf{Input}: PyPI package name or GitHub URL + cutoff date};
+  \node[stage, below=of in] (id) {\textbf{1. Identity check}\\Which package and which repository, as of the cutoff?};
+  \node[decision, below=0.55cm of id] (known) {Official status\\already known?};
+  \node[stop, left=1.2cm of known] (ks) {\textbf{Known status}\\abandoned / scheduled\\(no probability)};
+  \node[data, below=0.55cm of known] (col) {\textbf{2. Evidence collection \& features}\\PyPI/GitHub records $\rightarrow$ cutoff-safe features};
+  \node[decision, below=0.55cm of col] (enough) {Mapping, data and\\model eligible?};
+  \node[stop, right=1.2cm of enough] (ns) {\textbf{No score}\\with explicit reason};
+  \node[model, below=0.55cm of enough] (core) {\textbf{3. Core risk model}\\calibrated probability of cessation in 12 months};
+  \node[optional, below=of core] (enh) {\textbf{4. Optional enhanced path}\\external evidence + enhanced model; falls back to core if gates fail};
+  \node[stage, below=of enh] (rep) {\textbf{5. Final report \& web interface}\\result, citations, coverage, release activity chart};
+  \node[optional=3.6cm, right=1.2cm of enh] (ai) {\textbf{AI research}\\3 specialist agents,\\quotes checked;\\cannot change score};
+  \draw[flow] (in) -- (id);
+  \draw[flow] (id) -- (known);
+  \draw[flow] (known) -- node[above,font=\footnotesize]{yes} (ks);
+  \draw[flow] (known) -- node[right,font=\footnotesize]{no} (col);
+  \draw[flow] (col) -- (enough);
+  \draw[flow] (enough) -- node[above,font=\footnotesize]{no} (ns);
+  \draw[flow] (enough) -- node[right,font=\footnotesize]{yes} (core);
+  \draw[flow] (core) -- (enh);
+  \draw[flow] (enh) -- (rep);
+  \draw[flow, dashed] (ai) |- (rep);
+  \draw[flow] (ks) |- (rep);
+  \draw[flow] (ns) |- (rep);
+\end{tikzpicture}
+\caption{\project{} analysis pipeline. Only the core (or enhanced) model produces a probability; the known-status and no-score branches never do, and the AI research view is supplementary.}
+\label{fig:pipeline}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\caption{Plain-language names used in this report and the matching internal component codes.}
+\label{tab:glossary}
+\small
+\begin{tabularx}{\textwidth}{@{}lp{4.6cm}Y@{}}
+\toprule
+Code & Name in this report & What it does \\
+\midrule
+D01 & Identity check & Resolves the package and its verified repository mapping as of the cutoff \\
+D02 & Evidence collection & Collects and normalizes PyPI and GitHub records with provenance \\
+D03 & Functional profile & Summarizes what the package does from its official documentation (optional) \\
+D04--D06 & External evidence search & Builds search queries, discovers and crawls articles, and checks their time eligibility \\
+D07 & Specialist AI agents & Three agents: maintenance \& lifecycle, functional demand, alternatives \& migration \\
+D08 & Enhanced features (E1/E2) & Measurements from external articles (E1) and verified agent events (E2) \\
+D09 & Historical dataset \& labels & Cutoff-safe features and reviewed outcome labels \\
+D10 & Model training \& evaluation & Chronological, group-disjoint experiments \\
+D11 & Core risk model (Model A) & Scores the six release features (feature set E0) \\
+D12 & Dependency impact & How many downstream packages depend on the package (reported separately) \\
+D13 & Final report & Typed, validated output shown in the web interface \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The identity check consults an independently reviewed ledger of official statuses before any scoring. Evidence collection keeps raw observations and normalizes them into versioned records; the feature builder ties each value to a package, cutoff, mapping, source and coverage assessment, so a measured zero stays distinct from an unavailable value.
+
+\section{Core and enhanced paths}
+The \textbf{core path} uses the six release features and a frozen, compatible core model (Model A). If the model artifact is missing, not approved for release, or the snapshot lies outside the training feature range, the report returns no score rather than an unreliable number.
+
+The \textbf{enhanced path} is optional. It may add measurements from a verified external corpus (E1) and verified events extracted by the three specialist agents (E2), and use a separately evaluated enhanced model (Model B). If this path fails its coverage or release gates after the core model succeeds, the report keeps the core probability and records the fallback reason. Agents can never assign a label, an official status or a probability.
+
+\section{Web interface and AI research}
+The browser workflow separates a fast \emph{Quick Analysis} from a later, user-requested \emph{AI Insights} job. The \emph{Activity} view draws monthly and cumulative release counts from the retained PyPI release census, after checking its package, revision, observation time and cutoff against the analysis. A complete census supports a measured zero for a covered month; a partial census shows dated versions but leaves uncovered months as unknown. AI Insights reuses bounded source excerpts from the completed analysis; each finding must quote its source verbatim, otherwise it is discarded. Both views supplement the validated report and never modify it.
+
+\section{Baselines: what is compared and why}
+\label{sec:baselines}
+We use three kinds of baseline, each answering a different question.
+
+\begin{enumerate}[leftmargin=*,label=\textbf{B\arabic*.}]
+  \item \textbf{Constant prevalence} (sanity floor). Every snapshot receives the positive rate of the training set. Any useful model must beat it on ranking (AP, ROC-AUC) and probability error (Brier).
+  \item \textbf{Scaled logistic regression} (our project baseline, Model A v1). $\log(1+x)$ transform, median imputation with missingness indicators, standardization, L2-regularized logistic regression with $C=1$, class balancing and inverse group-size weights, followed by a sigmoid calibrator. It is the model shipped in the core path because its parameters are compact, interpretable and easy to audit. The non-linear models must beat \emph{this} baseline to justify their extra complexity.
+  \item \textbf{The reference study} (methodological baseline). Its numbers are \emph{not} directly comparable with ours (different unit, label, horizon and split), so we compare designs rather than scores. Table~\ref{tab:baseline} states precisely what we keep, what we change and why.
+\end{enumerate}
+
+\begin{table}[H]
+\centering
+\caption{Methodological baseline: similarities and differences with the reference study.}
+\label{tab:baseline}
+\small
+\begin{tabularx}{\textwidth}{@{}p{2.3cm}YYY@{}}
+\toprule
+Aspect & Reference study \citep{baselinepaper} & \project{} & Same / different, and why \\
+\midrule
+Goal & Predict project abandonment early & Predict confirmed package cessation early & \textbf{Same} goal: early warning for dependency users \\
+Unit & GitHub repository & PyPI package at a cutoff & \textbf{Different}: users install packages (L1) \\
+Label & Archived flag or abandonment statement; SetFit + LLM-assisted & Official, package-specific cessation effective in the horizon; reviewed; unknown kept out & \textbf{Different}: avoid non-abandonment archives and future statements (L2) \\
+Horizon & Survival time; 6 months in deployment & Fixed 12 calendar months & \textbf{Different}: a yearly horizon matches dependency-review cycles and gives a binary, calibratable target \\
+Features & Activity, user, maintainer, evolution families & Release history (E0); activity, E1, E2 only when historically verified & \textbf{Partly same}: same idea that activity and cadence predict abandonment; restricted to cutoff-safe data (L4) \\
+Model & XGBoost AFT survival; GBSA & Logistic regression baseline, random forest, gradient boosting (classification) & \textbf{Same family} (gradient-boosted trees perform best in both); classification instead of survival because the horizon is fixed \\
+Split & Random 80/20 & Chronological + group-disjoint + purging & \textbf{Different}: remove time and identity leakage (L3) \\
+Metric & C-index & AP, ROC-AUC, Brier, precision/recall at a frozen threshold, scoring coverage & \textbf{Different}: users need calibrated alerts and abstention (L5) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Evaluation design}
+The retrospective evaluation uses reviewed package--cutoff snapshots with verified binary outcomes (Figure~\ref{fig:splits}). Cutoffs before 2022 form the training window, cutoffs in 2022--2023 validation, and cutoffs in 2024 the held-out test. The split audit removes snapshots whose outcome horizon reaches the next window and requires the label to be available by the corresponding fitting, selection or evaluation date. Snapshots are grouped by stable GitHub repository IDs and shared outcome events; when a group spans several splits, the later split keeps it.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=0.35cm]
+  \node[stage=3.9cm, fill=blue!8] (tr) {\textbf{Train}\\cutoff before 2022\\419 snapshots\\207 pos / 212 neg};
+  \node[stage=3.9cm, fill=green!8, right=of tr] (va) {\textbf{Validation}\\cutoff 2022--2023\\407 snapshots\\203 pos / 204 neg};
+  \node[stage=3.9cm, fill=yellow!14, right=of va] (te) {\textbf{Held-out test}\\cutoff in 2024\\411 snapshots\\206 pos / 205 neg};
+  \node[note=3.9cm, below=0.25cm of tr] {fit model parameters};
+  \node[note=3.9cm, below=0.25cm of va] {first 203: fit calibrator;\\last 204: pick model and threshold};
+  \node[note=3.9cm, below=0.25cm of te] {opened once, after everything is frozen};
+  \draw[flow] (tr) -- (va);
+  \draw[flow] (va) -- (te);
+\end{tikzpicture}
+\caption{Chronological, repository-disjoint splits after horizon and label-availability checks.}
+\label{fig:splits}
+\end{figure}
+
+Constant prevalence, scaled logistic regression, a depth-limited random forest and gradient boosting receive the same six features and are scored on the same test snapshots. The earlier 203 validation snapshots fit a sigmoid calibrator for each model; the later 204 select the model by average precision and choose an alert threshold on a 0.01 grid that maximizes validation F1 subject to at least 0.82 precision. Models, calibrators and thresholds are frozen before the test set is scored.
+
+We report average precision (AP) and ROC-AUC for ranking, the Brier score for probability error, and precision, recall, F1 and confusion counts at the frozen thresholds. A separate offline replay measures \emph{scoring coverage}: the share of all requests that receive a probability, where the denominator includes known-status and no-score responses.
+
+\section{Fallback and traceability}
+When a mapping is unresolved, evidence is insufficient, the snapshot is out of the training distribution, or the enhanced path fails its gates, the system returns a no-score result or a core fallback with an explicit reason. Each output keeps source revisions, content hashes, query and window policy, cutoff time, coverage and the reasons for excluding time-ineligible evidence.
+
+%======================================================================
+\chapter{Result}
+
+\section{Experimental setup}
+The comparison uses 1,237 independently reviewed package--cutoff snapshots from 1,237 distinct repository groups (616 positive, 621 negative), split as in Figure~\ref{fig:splits}. Every model receives the same six release-history variables; historically verified repository activity was unavailable for these rows. The numbers in this chapter come from the internal progress-check report \citep{progresscheck}. The repository contains the data preparation, split audit and Model A training code, but not the frozen comparison dataset or the fitted comparison artifacts, so the study can be checked for arithmetic consistency but not re-run independently from the repository alone.
+
+\section{Metrics and performance}
+\label{sec:metrics-performance}
+Table~\ref{tab:results} and Figure~\ref{fig:results} report the held-out comparison on the 411 test snapshots (206 cessations, 205 maintained).
+
+\begin{table}[H]
+\centering
+\caption{Model comparison. Validation AP uses the 204-row selection block; all other columns use the 411-row held-out test set. Best values in bold. Dashes: threshold metrics are undefined for a constant score.}
+\label{tab:results}
+\begin{tabularx}{\textwidth}{@{}Yrrrrrrr@{}}
+\toprule
+Model & Val.\ AP & Test AP & ROC-AUC & Precision & Recall & F1 & Brier $\downarrow$ \\
+\midrule
+B1. Constant prevalence & 0.500 & 0.501 & 0.500 & -- & -- & -- & 0.250 \\
+B2. Scaled logistic regression & 0.897 & 0.883 & 0.875 & 0.814 & 0.767 & 0.790 & 0.144 \\
+Depth-limited random forest & 0.902 & 0.914 & 0.903 & 0.842 & 0.801 & 0.821 & 0.125 \\
+Calibrated gradient boosting & \textbf{0.941} & \textbf{0.934} & \textbf{0.931} & \textbf{0.866} & \textbf{0.845} & \textbf{0.855} & \textbf{0.106} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  ybar, bar width=9pt, width=0.95\textwidth, height=6.2cm,
+  ymin=0, ymax=1.18, ylabel={score},
+  symbolic x coords={Test AP,ROC-AUC,Precision,Recall,F1,Brier},
+  xtick=data, enlarge x limits=0.1,
+  legend style={at={(0.5,-0.18)},anchor=north,legend columns=-1,font=\small},
+  nodes near coords, nodes near coords style={font=\tiny,rotate=90,anchor=west},
+  every axis plot/.append style={fill opacity=0.85},
+]
+\addplot[fill=gray!40] coordinates {(Test AP,0.501) (ROC-AUC,0.500) (Brier,0.250)};
+\addplot[fill=blue!45] coordinates {(Test AP,0.883) (ROC-AUC,0.875) (Precision,0.814) (Recall,0.767) (F1,0.790) (Brier,0.144)};
+\addplot[fill=green!50!black!45] coordinates {(Test AP,0.914) (ROC-AUC,0.903) (Precision,0.842) (Recall,0.801) (F1,0.821) (Brier,0.125)};
+\addplot[fill=orange!70] coordinates {(Test AP,0.934) (ROC-AUC,0.931) (Precision,0.866) (Recall,0.845) (F1,0.855) (Brier,0.106)};
+\legend{Constant, Logistic (baseline), Random forest, Gradient boosting}
+\end{axis}
+\end{tikzpicture}
+\caption{Held-out test metrics (higher is better except Brier, where lower is better).}
+\label{fig:results}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\caption{Confusion counts on the 411 test snapshots at each model's frozen threshold.}
+\label{tab:confusion}
+\begin{tabular}{lrrrrr}
+\toprule
+Model & Threshold & True alerts & False alerts & Missed & True negatives \\
+\midrule
+Logistic regression (baseline) & 0.55 & 158 & 36 & 48 & 169 \\
+Random forest & 0.52 & 165 & 31 & 41 & 174 \\
+Gradient boosting & 0.54 & \textbf{174} & \textbf{27} & \textbf{32} & \textbf{178} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Calibrated gradient boosting had the highest validation AP and was therefore selected before the test set was opened; it also led on every test metric. At its frozen threshold of 0.54 it raised 201 alerts, 174 correct and 27 false, and missed 32 cessations. Compared with the logistic-regression baseline on the same snapshots, it caught 16 more cessations, raised 9 fewer false alarms and reduced the Brier score from 0.144 to 0.106. Its ten-bin expected calibration error was 0.036. The gain over the baseline indicates that non-linear interactions matter: for example, a long silence means little for a package that historically releases once a year but is alarming for one that used to release monthly.
+
+\section{Scoring coverage and data quality}
+The comparison used complete release-history coverage (6 of 6 variables) and no historically verified repository-activity coverage (0 of 8). An offline replay returned a probability for 411 of 438 requests (93.8\%, Table~\ref{tab:coverage}).
+
+\begin{table}[H]
+\centering
+\caption{Response types in the offline replay.}
+\label{tab:coverage}
+\begin{tabularx}{\textwidth}{@{}lrY@{}}
+\toprule
+Response & Count & Interpretation \\
+\midrule
+Prediction returned & 411 of 438 & Eligible requests received a calibrated probability \\
+Historical mapping unavailable & 12 & No verified package--repository mapping at the requested cutoff \\
+Release coverage insufficient & 9 & Core inputs did not meet scoring requirements \\
+Verified official status & 6 & Known status took precedence over prediction \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+``0 of 8 activity variables'' means those inputs were unavailable, not that the repositories had no commits, issues or pull requests. The 27 non-scored requests are part of the system's intended behavior and should be reported alongside the model metrics.
+
+\section{AI research and interface}
+The three specialist roles (Maintenance \& Lifecycle, Functional Trend \& Demand, Alternatives \& Migration) are implemented with strict validation: every finding must quote its source verbatim, citations must match the captured revision, late evidence is rejected, and outputs remain report-only. A synthetic example shows the intended boundary: an end-of-support notice found by an agent becomes a candidate for human official review, not a label or a score change. These are implementation checks, not a measured agent-quality score on real documents. The interface displays monthly and cumulative releases from the exact PyPI observation used by the analysis, without turning current observations into historical coverage.
+
+\section{Threats to validity}
+\label{sec:threats}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Selected, balanced cohort.} Positives are about 50\% of the test set, far above real-world prevalence; deployed alert precision will be lower and calibration must be re-estimated on a representative cohort.
+  \item \textbf{Retrospective review.} Labels were reviewed in 2026 for earlier cutoffs. The protocol records label-availability dates, but a truly prospective holdout is still required.
+  \item \textbf{Reproducibility.} The frozen comparison dataset and fitted artifacts are not stored in the repository; a later, stricter protocol that also merges packages connected through repository migrations currently yields a smaller strict sample that has not yet passed the minimum-size gate.
+  \item \textbf{Limited features.} Only release history was usable; repository activity and external signals remain untested in this comparison.
+\end{itemize}
+
+%======================================================================
+\chapter{Conclusion}
+
+\section{Summary}
+\project{} reformulates open-source abandonment prediction for the people who consume packages: a package at a cutoff, a verified package-specific outcome within 12 months, features restricted to what was observable at the cutoff, and three honest output types. Compared with the repository-level, randomly split reference approach, this design removes the main sources of temporal and identity leakage at the cost of a smaller, carefully reviewed dataset. On 1,237 reviewed snapshots split by time and repository group, calibrated gradient boosting on six release-history features reached 0.934 average precision and a 0.106 Brier score, improving on our logistic-regression baseline (0.883 and 0.144) and on a constant predictor. The web interface presents the validated result, observed release activity, reviewed official status and separately requested AI research with verbatim quotations; none of these views alters a prediction.
+
+\section{Take-home message and future work}
+A useful dependency-risk tool must know when \emph{not} to answer: a current API response cannot prove what was visible years earlier, an AI quotation cannot approve ground truth, and an unobserved count is not zero. \project{} makes these distinctions explicit and auditable.
+
+Next steps are: (1) a frozen, representative prospective holdout with full data and artifact lineage, followed by calibration, threshold and abstention analysis across package subgroups; (2) source-by-source quality assessment of historical availability, mapping reliability and missingness; (3) a reviewed real-document study of the three specialist agents for relevance, citation support, conflict handling and abstention; (4) a user study of whether readers distinguish observed release counts, unknown months, known status and predicted probability; (5) an enhanced model compared against the same core baseline once external-evidence coverage passes its gates; and (6) a verified, time-bounded dependency graph for dependency-impact analysis.
+
+\appendix
+\chapter{Team Contributions}
+\begin{longtable}{p{0.24\textwidth}p{0.24\textwidth}p{0.41\textwidth}}
+\toprule
+Member & Primary role & Representative contributions \\
+\midrule
+\endhead
+Luu Quynh Hoa & Team leader & Architecture/pipeline, storage pipeline, agent design \\
+Ninh Minh Hieu & Tech lead & Problem/scope, collector utilities, baseline/model planning \\
+Nguyen Cong Hung & Deputy Tech Lead & Data schema, GitHub activity, multi-agent orchestration \\
+Nguyen Ngoc Duy & Member & Proof of concept, GitHub metadata collector, slides \\
+Le Xuan Nhat Khoi & Member & Paper mapping, technology resolver, data/agent evaluation \\
+Trinh Nhat Hung & Member & External-source survey, discovery, demo resilience \\
+Le Van Tuan Anh & Member & Tech stack, external crawler, application orchestrator \\
+Nguyen Duy Tung & Member & GitHub-source survey, collection integration, demo UI \\
+Le Trong Dat & Member & Repository setup, normalization, external-context analysis \\
+\bottomrule
+\end{longtable}
+
+\noindent The table lists each member's primary responsibility rather than exclusive ownership of files. Work was integrated through the shared collection and normalization pipeline, the historical dataset review and Model A experiments, the specialist-agent and application contracts, and the browser interface. Dataset review, integration testing, debugging and report writing crossed these workstreams.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}
