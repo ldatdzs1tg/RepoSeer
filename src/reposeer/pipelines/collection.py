@@ -133,6 +133,7 @@ class CollectionPipeline:
                  detector: TechnologyDetector | None = None,
                  profiler: ProfilingReportGenerator | None = None,
                  url_policy: URLPolicy | None = None,
+                 http_factory: Callable[..., HTTPClient] | None = None,
                  clock: Callable[[], datetime] | None = None) -> None:
         self.paths = storage_paths
         self.clock = clock or (lambda: datetime.now(UTC))
@@ -142,6 +143,7 @@ class CollectionPipeline:
         self.profiler = profiler or ProfilingReportGenerator(clock=self.clock)
         self.storage = JsonlStorage()
         self.url_policy = url_policy
+        self.http_factory = http_factory
 
     def _ref(self, path: Path) -> str:
         return path.resolve().relative_to(self.paths.base_dir.resolve()).as_posix()
@@ -539,7 +541,7 @@ class CollectionPipeline:
                     cache = (ResponseCache(self.paths.metadata_dir / "http_cache",
                                            ttl_seconds=settings.collection.cache_ttl_seconds)
                              if settings.collection.cache_enabled else None)
-                    http = stack.enter_context(HTTPClient(cache=cache))
+                    http = stack.enter_context((self.http_factory or HTTPClient)(cache=cache))
                 packages = self._pypi(manifest, unique, stack, http)
                 repositories = self._github(manifest, unique, stack, validate_groups(groups), max_pages, max_records, http)
                 scopes = self._resolve(manifest, unique, packages, repositories)

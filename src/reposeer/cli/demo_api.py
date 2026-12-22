@@ -1,11 +1,13 @@
 """Run the standalone demo backend; frontend is a separate process."""
 
+from functools import partial
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlsplit
 
 import typer
+from polars.exceptions import PolarsError
 
 from reposeer.agents import MultiAgentCoordinator
 from reposeer.agents.provider import (
@@ -18,9 +20,13 @@ from reposeer.analysis.application import ApplicationOrchestrator
 from reposeer.analysis.application_inputs import StoredAnalysisBackend
 from reposeer.analysis.collection_backend import CollectionAnalysisBackend
 from reposeer.analysis.official_status import ReviewedOutcomeStatusProvider
+from reposeer.collection.http.client import HTTPClient
 from reposeer.demo.api import AnalysisJobs, make_server
-from reposeer.demo.dependencies import DependencyStatus
+from reposeer.demo.dependencies import DependencyStatus, demo_network_wait
+from reposeer.demo.experimental_model import ExperimentalModelA
 from reposeer.demo.replay import load_cached_replay
+from reposeer.demo.research_models import ResearchModelSuite
+from reposeer.pipelines.collection import CollectionPipeline
 
 
 def specialist_status(*, live: bool, replay: bool) -> str:
@@ -45,6 +51,10 @@ def demo_api(
     official_outcomes: Annotated[list[Path] | None, typer.Option(exists=True, dir_okay=False,
         help='Reviewed D09 outcome JSONL; retained source hashes and citations are checked.')] = None,
     model: Annotated[Path | None, typer.Option(exists=True, dir_okay=False)] = None,
+    experimental_model: Annotated[Path | None, typer.Option(exists=True, dir_okay=False,
+        help='Optional unreleased Model A for a separate research-only score.')] = None,
+    research_models_dir: Annotated[Path | None, typer.Option(exists=True, file_okay=False,
+        help='Directory containing the frozen D09 research experiments. Defaults to d09 under the data directory.')] = None,
     mock_dir: Annotated[Path | None, typer.Option(exists=True, file_okay=False)] = None,
     data_dir: Annotated[Path, typer.Option()] = Path('data'),
     live: Annotated[bool, typer.Option(help='Explicit opt-in to current network collection.')] = False,
@@ -77,7 +87,9 @@ def demo_api(
                                      max_llm_calls=3, max_review_calls=0,
                                      max_candidates_per_agent=3, max_excerpt_chars=2000, max_output_items=3)
     try:
-        backend = CollectionAnalysisBackend(data_dir) if live else StoredAnalysisBackend.from_files(
+        backend = CollectionAnalysisBackend(data_dir, collection_factory=partial(
+            CollectionPipeline, http_factory=partial(HTTPClient, sleep=demo_network_wait),
+        )) if live else StoredAnalysisBackend.from_files(
             input_bundle if input_bundle is not None else sorted((data_dir / 'analysis_inputs').glob('*.json')))
         prepared_demo = isinstance(backend, StoredAnalysisBackend) and any(
             bundle.core.snapshot.package_id == 'pypi:synthetic-demo' for bundle in backend.bundles)
@@ -88,13 +100,15 @@ def demo_api(
             prepared_demo_available=prepared_demo, replay=load_cached_replay(data_dir),
             dependencies=DependencyStatus(live_collection=live, specialist_status=specialist_status(
                 live=agent_live, replay=agent_replay is not None,
-            )), live_specialists=agent_live)
+            )), live_specialists=agent_live,
+            experimental_model=ExperimentalModelA(experimental_model) if experimental_model else None,
+            research_models=ResearchModelSuite(research_models_dir or data_dir / 'd09'))
         server = make_server(jobs, port, origin)
         typer.echo(f'RepoSeer API ready: http://127.0.0.1:{port}/api/health; frontend origin: {origin}')
         server.serve_forever(poll_interval=0.2)
     except KeyboardInterrupt:
         pass
-    except (OSError, ValueError):
+    except (OSError, ValueError, KeyError, TypeError, PolarsError):
         typer.echo('API stopped: invalid_configuration_or_port_unavailable', err=True)
         raise typer.Exit(2) from None
     finally:

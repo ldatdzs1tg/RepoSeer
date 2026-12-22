@@ -13,6 +13,8 @@ from urllib.parse import quote
 import polars as pl
 from scripts import propose_d09_labels as base
 from scripts import run_d09_drive as drive
+from scripts.prepare_d09_activity_signals import audited_mappings
+from scripts.prepare_release_inactivity_broad import collector_roots
 from scripts.train_model_a import DEFAULT_WINDOWS
 from tools.coordination._common import atomic_bytes
 
@@ -324,7 +326,18 @@ def run(args):
     if output.exists():
         raise ValueError("choose a new output directory; existing reviewer work is preserved")
     now = format_utc_timestamp(datetime.now(UTC))
-    mappings, files, hashes = base.checked_inputs(root)
+    collectors = getattr(args, "collector", None)
+    if collectors:
+        hashes = {}
+        mappings, batches = audited_mappings(root, collector_roots(collectors), hashes)
+        files = {}
+        for batch, expected, _ in batches:
+            for path, checksum in expected.items():
+                if (path.parts[0].startswith("shard-") and path.parent.name == "sources"
+                        and path.name.startswith("distributions") and path.suffix == ".jsonl"):
+                    files.setdefault(checksum, batch / path)
+    else:
+        mappings, files, hashes = base.checked_inputs(root)
     exact, approved_events = load_references(getattr(args, "reference_prepared_dir", []), hashes)
     pinned = document_evidence(getattr(args, "notice_scan", []), hashes)
     releases = release_index(files, {r["package_id"] for r in mappings.values()})
@@ -413,6 +426,8 @@ def main():
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument("--reference-prepared-dir", action="append", type=Path, default=[])
     parser.add_argument("--notice-scan", action="append", type=Path, default=[])
+    parser.add_argument("--collector", action="append", default=[],
+                        help="Read audited inputs from an alternate PLAN=PATH collector root.")
     args = parser.parse_args()
     print(json.dumps(run(args), indent=2))
     return 0

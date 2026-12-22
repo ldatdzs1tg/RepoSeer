@@ -81,6 +81,50 @@ origin, start the backend with the corresponding `--origin http://localhost:PORT
 CORS allows one exact origin. Do not add a trailing slash to `--origin`.
 The demo API is a local development server, not an authenticated public service.
 
+### Run the trained research models
+
+From the repository root in PowerShell, start the API with the locally trained
+artifact and reviewed status ledger. The experimental model option exposes the
+separate research score for valid live or cached inputs.
+
+If GitHub CLI is already authenticated, `$env:GITHUB_TOKEN = (gh auth token)`
+supplies the current PowerShell process with its GitHub token for live
+collection. This avoids the lower anonymous API quota. The cached replay works
+without GitHub authentication.
+
+```powershell
+$model = 'data/d09/model-a-runs/model-a-v0.4.0-retrospective/model-a.json'
+& .\.venv\Scripts\python.exe -B -m reposeer.cli.app demo-api --live `
+  --model $model --experimental-model $model `
+  --research-models-dir 'data/d09' `
+  --official-outcomes 'data/d09/model-a-minimum-v1/approved-outcomes-v1.jsonl' `
+  --data-dir 'E:\RepoSeer-D09\model-a-demo'
+```
+
+Start the static frontend in the second terminal as before. Replay
+`strawberry-django-plus` or analyze a live package. The research panel reports
+the model version, score on a 0–1 scale, available features and freeze date.
+It has a separate JSON export. The normal FinalReport retains its official
+status or no-score result until a compatible release-eligible model is available.
+Missing required features, unresolved mapping and known cessation suppress the
+research score. Live collection returns a source error or partial coverage if
+an upstream retry would require a cooldown longer than 15 seconds. The cached
+replay remains available during a provider outage.
+
+The **Research model comparison** shows broad publishing-silence XGBoost,
+the cutoff-specific Model A auxiliary release proxy, weak-label release models,
+and the GitHub Model B experiments. The demo finds these artifacts in
+`<data-dir>/d09` by default. Use `--research-models-dir` when storing analysis
+runs elsewhere. XGBoost scores require the `boosting` extra.
+
+Replay `strawberry-django-plus` to see all four model families together.
+The release models use the exact checked historical release row or the current
+PyPI inventory collected for that analysis. GitHub experiments require a
+checked package, repository and cutoff match in the retained archive. The
+auxiliary proxy requires a matching prepared evaluation case and cutoff fit.
+Each unavailable input appears on the corresponding model row. Scores and
+their targets are available in **Download model comparison JSON**.
+
 Files to edit:
 
 - `index.html`: layout, form controls and accessible tab structure.

@@ -170,6 +170,7 @@ def locate_hours(http: HTTPClient, directory: Path, rows: list[dict]) -> dict:
     window_start = min(
         (row.get("archive_window_start_at", WINDOW_START) for row in rows), default=WINDOW_START
     )
+    window_end = max([CUTOFFS[-1], *(row["cutoff_at"] for row in rows)])
     for index, batch in enumerate(chunked(sorted({identity for identity, _ in pairs}), 25)):
         names = {name for identity, name in pairs if identity in batch}
         query = f"""SELECT repo_id, lower(repo_name) AS name,
@@ -178,7 +179,7 @@ def locate_hours(http: HTTPClient, directory: Path, rows: list[dict]) -> dict:
 FROM github.github_events
 WHERE repo_id IN ({sql_list(map(parse_repo_id, batch))}) AND lower(repo_name) IN ({sql_list(names)})
   AND event_type IN ({sql_list(types)})
-  AND created_at >= {sql_time(window_start)} AND created_at <= {sql_time(CUTOFFS[-1])}
+  AND created_at >= {sql_time(window_start)} AND created_at <= {sql_time(window_end)}
 GROUP BY repo_id, name, toYYYYMM(file_time, 'UTC')
 ORDER BY repo_id, name, preferred_hour
 FORMAT JSONEachRow"""
@@ -190,7 +191,7 @@ FORMAT JSONEachRow"""
                 continue
             for field in ("preferred_hour", "first_hour"):
                 hour = archive_timestamp(item[field])
-                if window_start <= hour <= CUTOFFS[-1] and hour.endswith(":00:00.000Z"):
+                if window_start <= hour <= window_end and hour.endswith(":00:00.000Z"):
                     results[pair].add(hour)
     return results
 

@@ -47,6 +47,8 @@ def acquisition(tmp_path):
         if request.url.host == 'api.github.com':
             parts = request.url.path.split('/')
             if len(parts) == 4:
+                if options.get('github_rate_limited'):
+                    return httpx.Response(429, headers={'Retry-After': '600'})
                 if options['metadata_failure']:
                     return httpx.Response(403, text='sensitive provider response')
                 payload = repository_raw().payload
@@ -82,6 +84,15 @@ def acquisition(tmp_path):
 
         backend = CollectionAnalysisBackend(tmp_path, collection_factory=factory, clock=lambda: NOW)
         yield backend, calls, paths, options
+
+
+def test_github_quota_failure_keeps_package_context_and_no_score(acquisition):
+    backend, _, _, options = acquisition
+    options['github_rate_limited'] = True
+    session = ApplicationOrchestrator(backend, clock=lambda: NOW).analyze_quick('synthetic-demo')
+    assert session.report.reason_code == 'github_rate_limited'
+    assert 'prediction' not in session.report.model_dump()
+    assert session.package.package_id == 'pypi:synthetic-demo'
 
 
 def test_current_collection_isolated_per_run_has_null_features_without_historical_proof(acquisition):

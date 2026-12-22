@@ -15,6 +15,7 @@ import numpy as np
 import polars as pl
 from scripts import run_d09_drive as drive
 from scripts.audit_model_a_splits import materialize_splits
+from scripts.build_identity_groups import prepared_identity_groups
 from scripts.expand_release_publisher_verification import CONFLICT, PRESENCE, cached_histories
 from scripts.prepare_d09_activity_signals import FEATURE_NAMES as ACTIVITY_FEATURES
 from scripts.prepare_d09_activity_signals import read_checked
@@ -26,11 +27,10 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.preprocessing import StandardScaler
 from tools.coordination._common import atomic_bytes
 
-from reposeer.contracts.identity import add_calendar_months, format_utc_timestamp
+from reposeer.contracts.identity import add_calendar_months, format_utc_timestamp, package_id
 from reposeer.features import release_inactivity as features
 from reposeer.features.builder import FEATURE_COLUMNS
 from reposeer.modeling import release_inactivity_broad as broad
-from reposeer.modeling.identity_groups import IdentityGroups
 from reposeer.modeling.release_inactivity import log_transform, raw_matrix
 
 SCHEMA = "model-a-auxiliary-release-proxy-temporal-v1"
@@ -148,22 +148,36 @@ def run(args):
     reviews = {(r["snapshot"]["package_id"], r["snapshot"]["cutoff_at"]): r
                for r in map(json.loads, (model_a_dir / "reviews.jsonl").read_bytes().splitlines())}
     subjects = {r["package_id"] for r in universe}
-    edges = set(frozen.verified.edges) | set(IdentityGroups.from_rows(universe).edges)
+    holdout_subjects = set()
+    if holdout_dir := getattr(args, "holdout_dir", None):
+        holdout = load_json(holdout_dir / "manifest.json", hashes)
+        queue = read_checked(holdout_dir / "review-queue.jsonl", holdout["queue_sha256"], hashes)
+        for row in map(json.loads, queue.splitlines()):
+            subject = row["package_id"]
+            if package_id(subject.removeprefix("pypi:")) != subject or subject in holdout_subjects:
+                raise ValueError("invalid or duplicate frozen holdout package")
+            holdout_subjects.add(subject)
+        if len(holdout_subjects) != holdout["sample_size"]:
+            raise ValueError("holdout queue count differs from the frozen manifest")
+    prepared_graph = prepared_identity_groups(model_a_dir, sample, universe, checked)
+    edges = set(frozen.verified.edges) | set(prepared_graph.edges)
     urls = set(frozen.urls)
     for review in reviews.values():
         snapshot = review["snapshot"]
         url = broad.source_url(snapshot["repository"]["repo_url"])
         if url:
             urls.add((snapshot["package_id"], url))
-    graph = broad.BroadIdentityGroups(set(frozen.packages) | subjects, edges, urls)
-    excluded = {graph.group_for(p) for p in subjects}
+    graph = broad.BroadIdentityGroups(set(frozen.packages) | subjects | holdout_subjects, edges, urls)
+    sample_groups = {graph.group_for(p) for p in subjects}
+    holdout_groups = {graph.group_for(p) for p in holdout_subjects}
+    excluded = sample_groups | holdout_groups
     train = []
     for row in broad_train.iter_rows(named=True):
         group = graph.group_for(row["package_id"])
         if group not in excluded:
             train.append({**row, "identity_group_id": group})
     all_early_subjects = {p for p in frozen.packages if allocation[p] == "train" and graph.group_for(p) not in excluded}
-    print(f"Excluded {len(excluded)} Model A components from proxy fitting; reconstructing earlier historical landmarks", flush=True)
+    print(f"Excluded {len(excluded)} development and holdout components from proxy fitting; reconstructing earlier historical landmarks", flush=True)
     histories = cached_histories(manifest, all_early_subjects, hashes)
     registry_path = Path(base["source_review"]) / "combined-model-registry.json"
     registry = json.loads(read_checked(registry_path, manifest[str(registry_path.resolve())], hashes))["packages"]
@@ -224,7 +238,8 @@ def run(args):
                                "max_horizon_end_at": max(r["horizon_end_at"] for r in eligible),
                                "identity_groups": len({r["identity_group_id"] for r in eligible}),
                                "training_identity_sha256": broad.stable_rank(sorted({r["identity_group_id"] for r in eligible})),
-                               "excluded_model_a_components": len(excluded)}
+                               "excluded_model_a_components": len(sample_groups),
+                               "excluded_components": len(excluded)}
                         fits[cutoff] = model, fit
                         print(f"Proxy fitted before {cutoff}: {len(eligible)} rows", flush=True)
                 model, fit = fits[cutoff]
@@ -274,7 +289,11 @@ def run(args):
         deficits[split]["identity_groups"] = max(0, 20 - len({graph.group_for(r["package_id"]) for r in rows}))
     result = {"schema": SCHEMA, "target_proxy": broad.TARGET, "model_a_target_unchanged": True,
               "model_a_release_eligible": False, "model_a_minimum_deficits": deficits, "extra_source_url_group_purge": url_purge,
-              "excluded_model_a_components": len(excluded), "proxy_pool_rows": len(train), "early_landmarks": len(early),
+              "excluded_model_a_components": len(sample_groups),
+              "excluded_holdout_packages": len(holdout_subjects),
+              "excluded_holdout_components": len(holdout_groups),
+              "excluded_components": len(excluded),
+              "proxy_pool_rows": len(train), "early_landmarks": len(early),
               "proxy_fits": len([1 for model, _ in fits.values() if model is not None]),
               "by_split": {s: {"rows": len(rows), "proxy_available": sum(r["release_inactivity_proxy_score"] is not None for r in rows),
                                 "observed_activity_available": sum(any(r[v] is not None for v in ACTIVITY_FEATURES) for r in rows)}
@@ -292,6 +311,7 @@ def main():
     parser.add_argument("--model-a-dir", required=True, type=Path)
     parser.add_argument("--publisher-review", type=Path)
     parser.add_argument("--activity-dir", type=Path)
+    parser.add_argument("--holdout-dir", type=Path, help="Exclude identities from this frozen holdout queue.")
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument("--seed", type=int, default=42)
     report = run(parser.parse_args())

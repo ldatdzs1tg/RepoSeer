@@ -86,6 +86,24 @@ the completed Quick job still returns its report. The provider flag reflects
 server configuration. The final research response reflects actual execution.
 Mock jobs have no preview.
 
+With frozen D09 research artifacts available, a completed Quick Analysis or
+cached replay may return a supplemental `research_models` object. It carries
+the report's run ID and cutoff, the checked release and GitHub Archive input
+checksums, and per-model targets, scores or unavailability reasons. The
+research outputs have `release_eligible: false` and persist separately in
+`analysis_runs/<analysis-run-id>/research_models.json`. The FinalReport and
+its approved-model selection continue to use the standard orchestrator.
+
+When the operator supplies `--experimental-model <artifact>`, Quick Analysis may
+include `experimental_model_a`, a supplemental research score from a frozen
+unreleased CORE estimator with its checksum, dates, feature coverage and
+limitations. It requires verified release coverage and observed informative
+features. It is withheld for failed input checks, reviewed cessation or an
+approved prediction. The score is persisted as `experimental_model_a.json`
+under the analysis run and exported independently from the FinalReport.
+Long provider cooldowns abort the interactive collection attempt instead of
+occupying its worker until the rate limit resets.
+
 `GET /api/health` reports local connectivity without probing upstream services.
 It reports `prepared_demo_available` when the synthetic fixture is loaded and
 `cached_replay` with the bundled real package's ID, cutoff and evidence observation

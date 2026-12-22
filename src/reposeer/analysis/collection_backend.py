@@ -144,6 +144,9 @@ class CollectionAnalysisBackend:
                 raise AnalysisInputError('pypi_evidence_unavailable')
             if entry and entry.get('github_metadata_status') == 'excluded':
                 raise AnalysisInputError('unsupported_repository')
+            if any(row.get('source') == 'github_metadata' and row.get('error_code') == 'rate_limited'
+                   for row in manifest.get('sources', [])):
+                raise AnalysisInputError('github_rate_limited')
             if entry and entry.get('github_metadata_status') == 'failed':
                 raise AnalysisInputError('collection_stage_failed')
             if any(error['stage'] in {'package_resolution', 'pypi_collection', 'github_collection', 'identity_resolution'}
