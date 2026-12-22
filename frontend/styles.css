@@ -2346,6 +2346,30 @@ footer {
 }
 
 .research-section { margin-block: 1.25rem; padding: 1.25rem; }
+#experimental-model-a .experimental-score-value { font-size: 2rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+#experimental-model-a .workspace-disclosure p { overflow-wrap: anywhere; }
+
+.research-model-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 1rem;
+  margin: 0.8rem 0 1rem;
+}
+.research-model-group { min-width: 0; }
+.research-model-group h4 { margin: 0 0 0.3rem; }
+.research-model-group > p { margin: 0 0 0.65rem; }
+.research-model-list { list-style: none; padding: 0; margin: 0; }
+.research-model-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.6rem 0;
+  border-top: 1px solid var(--line);
+}
+.research-model-row strong, .research-model-row .muted { display: block; }
+.research-model-row .muted, .research-model-unavailable { font-size: 0.78rem; }
+.research-model-score { font-variant-numeric: tabular-nums; font-weight: 600; }
 .research-panels {
   display: grid;
   gap: 1rem;

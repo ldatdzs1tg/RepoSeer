@@ -3,17 +3,25 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from threading import Lock
-from time import monotonic
+from time import monotonic, sleep, time
 
 import httpx
 
 from reposeer.contracts.identity import format_utc_timestamp
+from reposeer.exceptions import RateLimitExceededError
 
 PUBLIC_ENDPOINTS = {
     "pypi": "https://pypi.org/pypi/pip/json",
     "github": "https://api.github.com/",
 }
 PROBE_TTL_SECONDS = 30
+
+
+def demo_network_wait(seconds: float) -> None:
+    """Keep an interactive request from waiting through a long API cooldown."""
+    if seconds > 15:
+        raise RateLimitExceededError('Interactive collection cooldown exceeds 15 seconds', time() + seconds)
+    sleep(seconds)
 
 
 def check_public_endpoint(url: str) -> str:

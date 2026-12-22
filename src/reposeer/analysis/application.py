@@ -453,7 +453,7 @@ class ApplicationOrchestrator:
                                     if (item := package_context(raw, target.package_id)) is not None), None)
                 loader = getattr(self.backend, 'partial_context', None)
                 _, repository = parse_identifier(request.identifier)
-                sources_unavailable = getattr(report, 'reason_code', None) == 'collection_stage_failed'
+                sources_unavailable = getattr(report, 'reason_code', None) in {'collection_stage_failed', 'github_rate_limited'}
                 # An explicitly selected package can still have a valid PyPI observation
                 # when GitHub cannot verify the mapping. A rejected mapping stays rejected.
                 if context is None and loader and (
@@ -525,7 +525,7 @@ class ApplicationOrchestrator:
                                   clock=self.clock, analysis_run_id=run_id)
         except AnalysisInputError as error:
             codes = {'package_repository_mapping_unresolved', 'requested_repository_does_not_match_package'}
-            source_failures = {'collection_stage_failed', 'collection_failed', 'pypi_evidence_unavailable'}
+            source_failures = {'collection_stage_failed', 'collection_failed', 'pypi_evidence_unavailable', 'github_rate_limited'}
             allowed = codes | source_failures | {'reviewed_core_input_unavailable', 'core_features_unavailable',
                                                   'unsupported_repository', 'snapshot_raw_lineage_unavailable'}
             reason = str(error) if str(error) in allowed else 'collection_failed'

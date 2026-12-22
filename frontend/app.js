@@ -963,6 +963,8 @@ function render() {
   renderOverview(reportSource === 'mock' ? null : activeEntry.job);
   renderOutcome();
   renderMaintenance();
+  renderExperimentalModelA(activeEntry.job.experimental_model_a);
+  renderResearchModels(activeEntry.job.research_models, activeEntry.job.research_models_error);
   $('impact-card').hidden = !report.dependency_impact;
   if (report.dependency_impact) renderImpact();
   renderDataQuality(activeEntry.job.research_preview);
@@ -1047,6 +1049,7 @@ const PREDICTION_REASONS = {
   core_features_unavailable: 'The required package measurements could not be built.',
   snapshot_raw_lineage_unavailable: 'The measurements could not be linked to their original observations.',
   pypi_evidence_unavailable: 'PyPI metadata could not be retrieved. Check the package name or try again when PyPI is reachable.',
+  github_rate_limited: 'GitHub is temporarily rate limited. Retry later or use the cached replay.',
   collection_stage_failed: 'Package data collection could not finish.',
   collection_failed: 'Package data collection could not finish.',
   collection_or_core_analysis_failed: 'Package observations could not be prepared for prediction.',
@@ -1072,6 +1075,93 @@ function renderOutcome() {
     center.append(node('p', 'The experimental mode was unavailable. This estimate uses standard analysis.', 'muted'));
   }
   card.append(buildRadialGauge(probability, risk), center);
+}
+
+function renderExperimentalModelA(experiment) {
+  const card = $('experimental-model-a');
+  card.replaceChildren();
+  card.hidden = !experiment || report.result_status !== 'insufficient_evidence'
+    || experiment.analysis_run_id !== report.analysis_run_id || experiment.release_eligible !== false
+    || !Number.isFinite(experiment.score) || experiment.score < 0 || experiment.score > 1;
+  if (card.hidden) return;
+  card.append(node('h3', 'Model A research score'), pill('Experimental · not approved', 'warning'));
+  const score = node('p', experiment.score.toFixed(3), 'experimental-score-value');
+  card.append(score, node('p', `Model ${experiment.model_version} · score on a 0–1 scale · ${experiment.coverage.usable_features} of ${experiment.coverage.total_features} CORE features observed`, 'muted'));
+  for (const limitation of experiment.limitations) card.append(node('p', limitation, 'muted'));
+  const details = node('details', null, 'workspace-disclosure');
+  details.append(node('summary', 'Model provenance'),
+    node('p', `Frozen ${date(experiment.model_frozen_at)} · cutoff ${date(experiment.cutoff_at)}`),
+    node('p', `SHA-256 ${experiment.model_sha256}`));
+  const download = node('button', 'Download research score JSON', 'secondary');
+  download.type = 'button';
+  download.addEventListener('click', () => downloadJson(experiment, `model-a-research-${experiment.analysis_run_id}.json`));
+  details.append(download);
+  card.append(details);
+}
+
+const modelReasons = {
+  release_history_unavailable: 'Complete release history is unavailable at this cutoff.',
+  weak_training_cohort_ineligible: 'The cutoff falls outside the weak-label training cohort.',
+  github_archive_coverage_unavailable: 'Checked GitHub Archive observations are unavailable at this cutoff.',
+  auxiliary_cutoff_unavailable: 'The auxiliary model has no checked score for this package and cutoff.',
+  runtime_dependency_unavailable: 'The optional XGBoost runtime is unavailable.',
+  model_score_unavailable: 'The frozen model could not score these inputs.',
+};
+
+function renderResearchModels(experiment, error) {
+  const panel = $('research-models');
+  panel.replaceChildren();
+  const valid = experiment?.release_eligible === false && experiment.analysis_run_id === report.analysis_run_id
+    && experiment.package_id === report.package_id && experiment.cutoff_at === report.cutoff_at
+    && Array.isArray(experiment.models) && experiment.models.length > 0;
+  panel.hidden = !valid && !error;
+  if (panel.hidden) return;
+  panel.append(node('h3', 'Research model comparison'));
+  if (!valid) {
+    panel.append(node('p', 'Research scores are unavailable for this analysis.', 'muted'));
+    return;
+  }
+
+  const releaseInput = {
+    archived_release_features: 'Checked historical release features',
+    current_pypi_inventory: 'Current PyPI release inventory',
+  }[experiment.release_input];
+  const archiveHours = experiment.archive_observed_hours_12m;
+  if (releaseInput) panel.append(node('p', Number.isInteger(archiveHours)
+    ? `${releaseInput} · ${archiveHours} observed GitHub Archive hours`
+    : releaseInput, 'muted'));
+
+  const groups = new Map();
+  for (const model of experiment.models) {
+    if (!groups.has(model.group)) groups.set(model.group, []);
+    groups.get(model.group).push(model);
+  }
+  const grid = node('div', null, 'research-model-grid');
+  for (const [name, models] of groups) {
+    const group = node('section', null, 'research-model-group');
+    group.append(node('h4', name), node('p', models[0].target === 'no_new_pypi_version_12m'
+      ? 'Target: no new PyPI version in 12 months.'
+      : 'Target: weak cessation labels derived from publishing history.', 'muted'));
+    const rows = node('ul', null, 'research-model-list');
+    for (const model of models) {
+      const item = node('li', null, 'research-model-row');
+      const text = node('div');
+      const available = model.status === 'scored' && Number.isFinite(model.score)
+        && model.score >= 0 && model.score <= 1;
+      text.append(node('strong', model.name), node('span', model.algorithm, 'muted'));
+      if (!available) text.append(node('span', modelReasons[model.reason] || modelReasons.model_score_unavailable, 'muted'));
+      item.append(text, node('span', available ? model.score.toFixed(3) : 'Unavailable',
+        available ? 'research-model-score' : 'research-model-unavailable'));
+      rows.append(item);
+    }
+    group.append(rows);
+    grid.append(group);
+  }
+  panel.append(grid);
+  const download = node('button', 'Download model comparison JSON', 'secondary');
+  download.type = 'button';
+  download.addEventListener('click', () => downloadJson(experiment, `research-models-${experiment.analysis_run_id}.json`));
+  panel.append(download);
 }
 
 function renderMaintenance() {

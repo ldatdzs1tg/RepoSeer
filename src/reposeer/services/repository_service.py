@@ -27,7 +27,7 @@ from reposeer.contracts.adapters import (
     GitHubRepositoryContractNormalizer,
 )
 from reposeer.contracts.identity import canonical_github_url, validate_http_url
-from reposeer.exceptions import CollectionError, StorageError
+from reposeer.exceptions import CollectionError, RateLimitExceededError, StorageError
 from reposeer.storage.paths import StoragePaths, paths
 from reposeer.storage.processed.dataset_writer import (
     ProcessedDatasetWriter,
@@ -183,7 +183,10 @@ class RepositoryService:
     def collect_and_store(self, owner: str, repo: str) -> GitHubRepository:
         collected = self._collect_repository(f"{owner}/{repo}", str(uuid4()))
         if collected.status != "complete":
-            raise CollectionError(collected.errors[0].message)
+            error = collected.errors[0]
+            if error.code == "rate_limited":
+                raise RateLimitExceededError(error.message)
+            raise CollectionError(error.message)
         if len(collected.records) != 1:
             raise CollectionError("Expected one raw repository")
         raw = collected.records[0]

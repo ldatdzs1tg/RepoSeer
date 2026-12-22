@@ -17,7 +17,7 @@ from reposeer.collection.run_manager import RunManager
 from reposeer.collectors.github.activity import ActivityGroup
 from reposeer.contracts import SCHEMA_VERSION, GitHubRepository, validate_record
 from reposeer.contracts.identity import checked_timestamp, format_utc_timestamp
-from reposeer.exceptions import CollectionError, StorageError
+from reposeer.exceptions import CollectionError, RateLimitExceededError, StorageError
 from reposeer.services.activity_service import (
     ACTIVITY_GROUPS,
     ActivityPersistenceError,
@@ -361,9 +361,10 @@ class ActivityBatchService:
                         raise ValueError("Invalid verified repository identity")
                 except (CollectionError, StorageError, OSError, ValueError, TypeError) as error:
                     excluded = isinstance(error, CollectionError) and self._metadata_excluded(error)
+                    code = "excluded" if excluded else "rate_limited" if isinstance(error, RateLimitExceededError) else "metadata_error"
                     self._save_target(
                         context, index, "excluded" if excluded else "failed",
-                        "excluded" if excluded else "metadata_error", manifest["groups"],
+                        code, manifest["groups"],
                     )
                     continue
                 if not self._eligible(repository):

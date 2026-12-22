@@ -11,14 +11,18 @@ from time import perf_counter
 from typing import Literal
 from uuid import UUID, uuid4
 
+from polars.exceptions import PolarsError
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from reposeer.analysis.application import ApplicationOrchestrator
 from reposeer.analysis.application_inputs import AnalysisInputError, AnalysisSession, AnalyzeRequest
+from reposeer.collection.persistence import write_json_atomic
 from reposeer.contracts.analysis import validate_final_report
 from reposeer.contracts.identity import canonical_github_url
 from reposeer.demo.dependencies import DependencyStatus
+from reposeer.demo.experimental_model import ExperimentalModelA
 from reposeer.demo.replay import CachedReplay
+from reposeer.demo.research_models import ResearchModelSuite
 
 SCENARIOS = {
     'core': ('CORE prediction', 'final_report_core.json'),
@@ -42,12 +46,16 @@ class AnalysisJobs:
 
     def __init__(self, orchestrator: ApplicationOrchestrator, mock_dir: Path | None = None, *,
                  prepared_demo_available: bool = False, replay: CachedReplay | None = None,
-                 dependencies: DependencyStatus | None = None, live_specialists: bool = False):
+                 dependencies: DependencyStatus | None = None, live_specialists: bool = False,
+                 experimental_model: ExperimentalModelA | None = None,
+                 research_models: ResearchModelSuite | None = None):
         self.orchestrator = orchestrator
         self.prepared_demo_available = prepared_demo_available
         self.replay = replay
         self.dependencies = dependencies
         self.live_specialists = live_specialists
+        self.experimental_model = experimental_model
+        self.research_models = research_models
         self.mocks = {}
         if mock_dir is not None:
             for key, (_, filename) in SCENARIOS.items():
@@ -181,6 +189,27 @@ class AnalysisJobs:
                     payload['package'] = session.package.model_dump(mode='json', exclude={'description_truncated'})
                 if session.bundle:
                     payload['features'] = session.bundle.core.snapshot.features.model_dump(exclude_none=True)
+                if self.experimental_model is not None:
+                    try:
+                        score = self.experimental_model.score(session)
+                        if score is not None:
+                            if runtime.data_dir is not None:
+                                path = runtime.data_dir / 'analysis_runs' / session.analysis_run_id / 'experimental_model_a.json'
+                                write_json_atomic(path, score)
+                            payload['experimental_model_a'] = score
+                    except (OSError, ValueError, TypeError, KeyError):
+                        payload['experimental_model_a_error'] = 'research_score_unavailable'
+                if self.research_models is not None:
+                    try:
+                        run_dir = (runtime.data_dir / 'analysis_runs' / session.analysis_run_id
+                                   if runtime.data_dir is not None else None)
+                        models = self.research_models.score(session, run_dir)
+                        if models is not None:
+                            payload['research_models'] = models
+                            if run_dir is not None:
+                                write_json_atomic(run_dir / 'research_models.json', models)
+                    except (OSError, ValueError, TypeError, KeyError, PolarsError):
+                        payload['research_models_error'] = 'research_scores_unavailable'
                 if session.report.mapping:
                     url = next((row.source_url for row in session.report.sources
                                 if row.source == 'github_rest' and row.source_id in session.report.mapping.source_ids), None)
@@ -207,6 +236,7 @@ class AnalysisJobs:
                     }
                 except Exception:
                     pass
+                payload['timings']['quick_total_duration_ms'] = round((perf_counter() - started) * 1000)
             with self.lock:
                 if session is not None:
                     self.sessions[job_id] = session
