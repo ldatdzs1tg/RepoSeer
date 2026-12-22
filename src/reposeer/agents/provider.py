@@ -426,7 +426,7 @@ class OpenAISpecialistLLM:
                 response = received
             if any(getattr(content, 'type', None) == 'refusal'
                    for output in getattr(response, 'output', [])
-                   for content in getattr(output, 'content', [])):
+                   for content in (getattr(output, 'content', None) or ())):
                 raise ProviderError('llm_refusal')
             if response.status == 'incomplete':
                 raise ProviderError('llm_incomplete_output')

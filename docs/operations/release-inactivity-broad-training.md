@@ -144,9 +144,10 @@ experimentation, but the measured improvement is small and uncertain.
 - The model directory contains `frozen-selection.json`,
   `mixed/selected-model.json`, the corresponding XGBoost booster, and the
   verified-only baseline and comparison metrics in `summary.json`.
-- The dataset and trained artifacts remain local and gitignored under
-  `data/d09`; no original source, previous strict benchmark, or Model A
-  approved label is overwritten. Source verification still requires the
+- The [published selected model](../../models/release-inactivity-broad-v1/)
+  contains the frozen mixed-evidence XGBoost artifact and booster. Datasets
+  and full run outputs are stored under gitignored `data/d09`.
+  Source verification still requires the
   retained collector and publisher inputs (or their verified evidence archive).
 - Treat additional official leads and publisher notices as **review
   candidates** for Model A, not automatically confirmed cessation outcomes.

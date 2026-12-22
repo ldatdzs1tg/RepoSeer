@@ -11,7 +11,7 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
-from reposeer.analysis.application import ApplicationOrchestrator
+from reposeer.analysis.application import ApplicationOrchestrator, OfficialContext
 from reposeer.analysis.application_inputs import StoredAnalysisBackend
 from reposeer.cli.app import app
 from reposeer.contracts.analysis import validate_final_report
@@ -63,6 +63,7 @@ def test_real_orchestrator_runs_through_http_and_preserves_core_fallback():
         assert response.headers['access-control-allow-origin'] == ORIGIN
         job = wait_job(client, response.json()['id'])
         assert job['source'] == 'orchestrator' and job['status'] == 'complete'
+        assert job['official_check'] == {'provider_configured': False, 'status': 'not_configured'}
         report = validate_final_report(job['report'])
         assert report.result_status == 'predicted' and report.prediction.probability == 0.5
         assert report.mode_used == 'CORE' and report.fallback_reason == 'model_b_unavailable'
@@ -70,6 +71,38 @@ def test_real_orchestrator_runs_through_http_and_preserves_core_fallback():
         assert job['repository_url'] == 'https://github.com/synthetic/demo'
         assert any(str(source.source_url) == 'https://api.github.com/repos/Synthetic/Demo'
                    for source in report.sources)
+
+
+@pytest.mark.parametrize('fail_at', [None, 3])
+def test_official_lookup_supplement_reports_actual_result(fail_at):
+    class Ledger:
+        calls = 0
+
+        def check(self, _package, _cutoff):
+            self.calls += 1
+            if self.calls == fail_at:
+                raise RuntimeError('private ledger data')
+            return OfficialContext()
+
+    ledger = Ledger()
+    runtime = ApplicationOrchestrator(
+        StoredAnalysisBackend.from_files([ROOT / 'examples/application/synthetic_bundle.json']),
+        model_path=ROOT / 'examples/application/synthetic_model_a.json', official_status_provider=ledger,
+    )
+    with running_api(runtime) as (client, jobs):
+        health = client.get('/api/health').json()
+        assert health['capabilities']['official_notice_provider_configured']
+        assert ledger.calls == 0
+        response = client.post('/api/analyses', json={
+            'source': 'orchestrator', 'request': {'identifier': 'synthetic-demo'},
+        })
+        job = wait_job(client, response.json()['id'])
+        assert job['official_check'] == {
+            'provider_configured': True, 'status': 'failed' if fail_at else 'no_matching_notice',
+        }
+        assert job['report'] == jobs.sessions[job['id']].report.model_dump(mode='json')
+        assert 'private ledger data' not in json.dumps(job)
+        assert ledger.calls == 3
 
 
 def test_every_mock_is_validated_and_known_status_never_contains_a_score():
@@ -95,17 +128,29 @@ def test_every_mock_is_validated_and_known_status_never_contains_a_score():
     {'source': 'orchestrator', 'request': {'identifier': 'foo', 'official_outcomes': '/tmp/arbitrary.jsonl'}},
     {'source': 'orchestrator', 'request': {'identifier': 'foo', 'include_agents': 'yes'}},
     {'source': 'orchestrator', 'request': {'identifier': 'https://evil.invalid/foo'}},
+    {'source': 'orchestrator', 'request': {'identifier': 'foo', 'package_name': 'bar'}},
 ])
 def test_invalid_requests_do_not_enqueue_work(payload):
     with running_api() as (client, jobs):
         response = client.post('/api/analyses', json=payload)
         assert response.status_code == 422
+        request = payload.get('request', {})
+        if request.get('identifier') == 'https://evil.invalid/foo':
+            assert response.json() == {'error': 'invalid_identifier'}
+        elif request.get('package_name') == 'bar':
+            assert response.json() == {'error': 'package_selection_mismatch'}
         assert not jobs.jobs
 
 
 def test_http_methods_origins_body_limit_and_routes_are_constrained():
     with running_api() as (client, jobs):
-        assert client.get('/api/health').json()['status'] == 'ok'
+        health = client.get('/api/health').json()
+        assert health['status'] == 'ok'
+        assert health['capabilities'] == {
+            'prediction_model_configured': True, 'official_notice_provider_configured': False,
+            'ai_analysis_configured': False, 'enhanced_model_configured': False,
+            'dependency_dataset_configured': False, 'live_collection': False,
+        }
         assert client.get('/api/analyses/not-a-job').status_code == 404
         assert client.get('/../.env').status_code == 404
         assert client.post('/api/analyses', content='{}').status_code == 415

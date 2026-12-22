@@ -17,13 +17,14 @@ SOURCE_LIMIT = 3
 TOPICS = {
     'maintenance': re.compile(
         r'\b(?:maintain(?:er|ers|ed|ing|ance)|unmaintained|deprecat\w*|end[- ]of[- ](?:life|support)'
-        r'|eol|archived|no longer (?:supported|maintained)|support policy|security fixes only)\b', re.I),
+        r'|eol|archived|no longer (?:supported|maintained)|support policy|security fixes only'
+        r'|supported (?:bug )?fix branch)\b', re.I),
     'functional': re.compile(
         r'\b(?:use cases?|functionalit\w*|features?|integrat\w*|workflow|documentation|tutorial|api'
         r'|supports|provides|library|framework|capabilit\w*|guide|reference)\b', re.I),
     'alternatives': re.compile(
-        r'\b(?:alternatives?|replacements?|replace[ds]?|migrat\w*|switch(?:ed|ing)? to|mov(?:e|ed|ing) to'
-        r'|instead of|compar(?:ed with|ison)|versus|drop-in|compatib\w*|breaking changes?)\b', re.I),
+        r'\b(?:alternatives?|replacement(?:s)? for|replaced by|migrat\w*|switch(?:ed|ing)? to|mov(?:e|ed|ing) to'
+        r'|versus|drop-in|compatib\w* with (?:version|Python) \d|breaking changes?)\b', re.I),
 }
 SOURCE_PRIORITY = {
     'maintenance': ('release', 'issue', 'pull_request', 'commit', 'pypi', 'repository'),
@@ -43,21 +44,30 @@ SENSITIVE_TEXT = re.compile(
     r'|(?:\b[A-Z]:\\|/(?:(?:home|Users|private|mnt)/))|\b(?:gh[pousr]_|github_pat_|sk-)[\w-]{16,}|-----BEGIN .*PRIVATE KEY', re.I)
 
 
+def _topic_strength(pattern: re.Pattern, text: str) -> int:
+    return min(5, len({match.group().casefold() for match in pattern.finditer(text)}))
+
+
 def _passages(text: str, source_type: str):
-    """Select one exact contiguous window per matching specialist."""
+    """Keep the strongest eligible contiguous window for each topic."""
     for topic, pattern in TOPICS.items():
-        for match in pattern.finditer(text):
-            start = max(0, min(match.start() - TEXT_LIMIT // 4, len(text) - TEXT_LIMIT))
+        starts = dict.fromkeys(max(0, min(match.start() - TEXT_LIMIT // 4, len(text) - TEXT_LIMIT))
+                               for match in pattern.finditer(text))
+        best = None
+        strength = 0
+        for start in starts:
             excerpt = text[start:start + TEXT_LIMIT]
-            # Require context around isolated keywords and omit potentially sensitive passages.
+            candidate_strength = _topic_strength(pattern, excerpt)
+            if candidate_strength > strength and meaningful_text(excerpt):
+                best, strength = (topic, start, excerpt), candidate_strength
+                if strength == 5:
+                    break
+        if best:
+            yield best
+        elif topic == 'functional' and source_type in {'pypi', 'repository'}:
+            excerpt = text[:TEXT_LIMIT]
             if meaningful_text(excerpt):
-                yield topic, start, excerpt
-                break
-        else:
-            if topic == 'functional' and source_type in {'pypi', 'repository'}:
-                excerpt = text[:TEXT_LIMIT]
-                if meaningful_text(excerpt):
-                    yield topic, 0, excerpt
+                yield topic, 0, excerpt
 
 
 def meaningful_text(text: str) -> bool:
@@ -162,29 +172,57 @@ def external_evidence(external: ExternalContextRequest | None) -> Iterable[Resea
 
 def _rank(item: ResearchEvidence) -> tuple:
     priority = SOURCE_PRIORITY[item.topic_hint]
-    # Timestamp strings use a shared UTC format. Invert ASCII bytes for newest first.
-    freshness = tuple(-ord(char) for char in (item.fetched_at or '0000'))
+    # Publication helps rank a release, but never changes available_at.
+    freshness = tuple(-ord(char) for char in (item.published_at or item.fetched_at or '0000'))
     return (priority.index(item.native_record_type) if item.native_record_type in priority else len(priority),
-            item.context_scope != 'package', item.relevance_status != 'relevant', freshness, item.source_ref)
+            item.context_scope != 'package', item.relevance_status != 'relevant',
+            -_topic_strength(TOPICS[item.topic_hint], item.text_excerpt), freshness, item.source_ref)
+
+
+def _comparison_text(item: ResearchEvidence) -> str:
+    # Strip formatting only. Preserve version punctuation, operators and word order.
+    return ' '.join(re.sub(r'(?m)^[ \t]*(?:#{1,6}|[-*])[ \t]+|\x60{1,3}|\*\*', '',
+                           item.text_excerpt).casefold().split())
 
 
 def select_evidence(items: Iterable[ResearchEvidence]) -> tuple[ResearchEvidence, ...]:
-    """Keep at most three distinct passages per topic while walking observations once."""
-    selected: dict[str, list[ResearchEvidence]] = {topic: [] for topic in TOPICS}
+    """Prefer distinct sources within the three-source limit."""
+    shortlist = {topic: [] for topic in TOPICS}
     for item in items:
-        bucket = selected[item.topic_hint]
-        for existing in bucket:
-            if existing.source_ref == item.source_ref or existing.text_excerpt == item.text_excerpt:
-                if _rank(existing) <= _rank(item):
-                    break
-                bucket.remove(existing)
-                bucket.append(item)
-                break
-        else:
-            bucket.append(item)
-        bucket.sort(key=_rank)
-        del bucket[SOURCE_LIMIT:]
-    return tuple(item for bucket in selected.values() for item in bucket)
+        bucket = shortlist[item.topic_hint]
+        rank, text = _rank(item), _comparison_text(item)
+        duplicates = [
+            entry for entry in bucket
+            if entry[2].source_ref == item.source_ref or entry[2].text_excerpt == item.text_excerpt
+            or (entry[1] == text and entry[2].context_scope == item.context_scope)
+        ]
+        if any(entry[0] <= rank for entry in duplicates):
+            continue
+        for entry in duplicates:
+            bucket.remove(entry)
+        bucket.append((rank, text, item))
+        bucket.sort(key=lambda entry: entry[0])
+        del bucket[SOURCE_LIMIT * 4:]
+
+    def document(item):
+        return item.source.source, item.source.source_record_id or item.source.source_id
+
+    selected = []
+    for bucket in shortlist.values():
+        seen_documents, seen_types = set(), set()
+        for _ in range(min(len(bucket), SOURCE_LIMIT)):
+            first = bucket[0][0]
+            comparable = [entry for entry in bucket if entry[0][0] <= first[0] + 1
+                          and entry[0][1:3] == first[1:3] and entry[0][3] <= first[3] + 1]
+            winner = min(comparable, key=lambda entry: (
+                document(entry[2]) in seen_documents, entry[2].native_record_type in seen_types, entry[0],
+            ))
+            bucket.remove(winner)
+            item = winner[2]
+            selected.append(item)
+            seen_documents.add(document(item))
+            seen_types.add(item.native_record_type)
+    return tuple(selected)
 
 
 def usable_candidate(candidate: ResearchCandidate) -> bool:

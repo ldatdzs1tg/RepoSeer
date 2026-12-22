@@ -6,10 +6,23 @@ requirement with the backend. Replace or redesign this entire directory without
 changing the application orchestrator. The public boundary is the
 [HTTP API](../docs/architecture/demo_api.md) and T-021 FinalReport JSON.
 
-From the repository root, start **two processes**:
+From the repository root, start the live backend and frontend in separate terminals.
+
+```powershell
+uv run --frozen --extra functional reposeer demo-api --live --agent-live
+python -m http.server 5173 --bind 127.0.0.1 --directory frontend
+```
+
+Configure `GITHUB_TOKEN` for GitHub collection and set `REPOSEER_AGENT_PROVIDER`,
+`REPOSEER_AGENT_MODEL` and the provider API key described in [../.env.example](../.env.example)
+for live AI Insights. Keep credentials on the backend.
+
+For the offline demo, use this backend command with the same frontend server.
+Its reports and predictions use synthetic inputs.
+
 
 ```bash
-# Terminal 1: backend, cached real-package replay + optional synthetic fixtures
+# Terminal 1: backend, offline synthetic pipeline + six report-state fixtures
 uv run --frozen reposeer demo-api \
   --input-bundle examples/application/synthetic_bundle.json \
   --model examples/application/synthetic_model_a.json \
@@ -17,64 +30,59 @@ uv run --frozen reposeer demo-api \
   --mock-dir examples/analysis
 ```
 
-```bash
-# Terminal 2: frontend; Python is only a static file server here
-python3 -m http.server 5173 --bind 127.0.0.1 --directory frontend
-```
+Open **http://localhost:5173** with the default backend configuration.
+On systems where Python 3 is installed as `python3`, use that command for the static server.
 
-Open **http://localhost:5173** (use this exact origin with the default backend
-configuration). Windows users can use `python` instead of `python3`; the backend
-command may be written on one line in PowerShell.
-
-Enter a PyPI package and click **Analyze**. Open **Advanced options** for the
+Enter a PyPI package and click **Analyze**. Open **Analysis settings** for the
 analysis mode, purpose, UTC cutoff, PyPI mapping, and dependency impact.
 GitHub repository URLs require a verified package mapping.
 
-**Cached package replay** runs Quick Analysis for `strawberry-django-plus` on a
-bundled reviewed historical snapshot. Choose **Replay specialist review** to
-see the three prepared findings and their retained publisher citations. The
-report dates distinguish the historical cutoff from when the later publisher
-evidence was captured. The flow uses no network collection or live specialist
-calls, including when the API runs with `--live`. To open only the cached replay,
-start the backend with `reposeer demo-api` and omit the synthetic fixture options.
+**Demo examples** lists the reports offered by the connected server, relabelled by
+result type (Prediction, Known status, No score). It stays available after a
+report is open. The offline command above also enables **Use synthetic-demo
+package**. Choose that preset, then click **Analyze** to run the prepared
+synthetic Quick Analysis.
 
-**Demo examples** lists the additional synthetic reports offered by the connected server. The offline
-command above also enables **Use synthetic-demo package**. Choose that preset,
-then click **Analyze** to run the prepared synthetic Quick Analysis.
+When `/api/health` reports `prediction_model_configured: false`, a notice explains
+that live analyses return **No score**. When it reports a `cached_replay`, the
+notice offers **Open cached example**, which submits
+`{"source":"replay","scenario":"<id>"}` and renders the fixed historical report
+(with replayed AI Insights) like a live one.
 
-The Quick Analysis report shows package observations, prediction or the reason
-it is unavailable, data quality, and specialist readiness. Choose **Run
-AI-assisted Analysis** to review the evidence. The Quick report remains visible
-while the separate job runs. Research shows outcomes, grounded quotes, scope,
-observation dates, gaps, and limitations. Use **Reconnect to analysis** if
+While a new analysis runs, the previous report stays visible but dimmed and inert.
+When it finishes, "Report ready" is announced to screen readers and focus moves to
+the report heading.
+
+The report opens on **Overview**, which starts with a result card: **Prediction**
+(probability and risk level), **Known status** (an official notice) or **No score**
+(with a plain-language reason). Raw reason codes and model identifiers are kept
+under **Technical details** in **Sources & details**. **Activity** shows PyPI releases and collected
+GitHub repository records when they are available for the report's analysis date.
+Coverage details show partial inventories and unknown values. **Maintenance**
+shows observed activity, AI findings, model estimates and independently
+verified notices when each is available. **Sources & details** holds provenance
+and the original report export.
+
+Open **AI Insights** and choose **Generate insights** to start a separate job.
+You can explore the rest of the report while it runs. Findings include supporting
+quotes, scope and historical qualifications. Use **Reconnect to analysis** if
 polling is interrupted.
 
-For real prepared inputs, replace the input bundle and model options. For current
-network collection, remove the input bundle option and add `--live`.
-Live LLM requests additionally require server-side `--agent-live`, the functional
-extra and provider configuration described in the orchestrator guide. The browser
-submits a separate research job using the completed quick job ID.
+The analysis date is in UTC. Historical reports use observations whose
+availability can be established for the selected date. When release coverage
+is eligible, live collection can show six verified PyPI release measurements.
+Package information and descriptive charts remain available when a
+maintenance prediction cannot be produced.
 
-**API connected** describes the local server. The service status row checks
-PyPI and GitHub separately when live collection is enabled. These public
-endpoint checks are cached for 30 seconds. Specialist status shows whether
-live execution is configured and the last live result when available. **Refresh
-status** never makes a paid specialist call.
+Add `--model "<approved-maintenance-model.json>"` to the live command to load an
+approved maintenance-cessation model. Its supported feature profile and input
+ranges must match the available measurements. A release-inactivity target or
+the synthetic demo model cannot provide a real-package maintenance prediction.
 
-Live collection can show the six PyPI release features before a model is selected.
-Unsupported GitHub activity features stay unknown. With valid inputs and no
-configured model, the report shows **No score available** with
-`model_not_configured`; the package overview and available features remain visible.
-
-To display existing independently reviewed package status while collection is still
-running, add `--official-outcomes <approved-outcomes.jsonl>` to the backend command.
-For example, `data/d09/model-a-minimum-v1/approved-outcomes-v1.jsonl` contains retained
-reviews for `rocketchat-async`, `prototype-zne` and `rossum`. Type a reviewed package
-name and choose **Current inference**. A valid known status shows the notice,
-effective date and verification without loading a model or waiting for unfinished
-batches. Other packages still follow the configured collection/model path; this
-does not approve a prediction model. Repeat the option to include additional
-reviewed files. Source files must remain accessible and match their recorded hashes.
+Add `--official-outcomes "<approved-outcomes.jsonl>"` to load independently
+reviewed outcomes. The retained evidence files must be accessible and match
+their recorded hashes. Applicable verified notices can appear before collection
+finishes. Repeat the option to load additional approved files.
 
 Change the API address in [config.js](config.js). If you change the frontend
 origin, start the backend with the corresponding `--origin http://localhost:PORT`.
@@ -111,7 +119,7 @@ research score. Live collection returns a source error or partial coverage if
 an upstream retry would require a cooldown longer than 15 seconds. The cached
 replay remains available during a provider outage.
 
-The **Research model comparison** shows broad publishing-silence XGBoost,
+Open **Maintenance** to see the **Research model comparison**, including broad publishing-silence XGBoost,
 the cutoff-specific Model A auxiliary release proxy, weak-label release models,
 and the GitHub Model B experiments. The demo finds these artifacts in
 `<data-dir>/d09` by default. Use `--research-models-dir` when storing analysis

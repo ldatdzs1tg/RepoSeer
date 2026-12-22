@@ -65,8 +65,8 @@ def package_context(raw: RawRecord, subject: str) -> PackageContext | None:
         return None
     field = 'info.description'
     description = info.get('description')
+    summary = info.get('summary')
     if not isinstance(description, str) or not meaningful_text(description[:2000]):
-        summary = info.get('summary')
         if isinstance(summary, str) and meaningful_text(summary[:2000]):
             description, field = summary, 'info.summary'
     if not isinstance(description, str) or not description.strip():
@@ -88,6 +88,7 @@ def package_context(raw: RawRecord, subject: str) -> PackageContext | None:
     return PackageContext(
         package_id=subject, source=observation_source(raw),
         description=description[:2000] if description else None,
+        summary=summary.strip()[:280] if isinstance(summary, str) and meaningful_text(summary[:280]) else None,
         description_truncated=bool(description and len(description) > 2000),
         description_field=field,
         version=version[:128] if isinstance(version, str) else None,
