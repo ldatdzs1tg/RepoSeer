@@ -82,6 +82,20 @@ class Ledger:
         return self.context if self.calls >= self.publish_at_call else OfficialContext()
 
 
+def test_official_lookup_is_unknown_when_collection_fails_before_the_final_check(bundle, monkeypatch):
+    ledger = Ledger(OfficialContext())
+    runtime = service(bundle, official_status_provider=ledger)
+
+    def fail(*_args):
+        raise AnalysisInputError('collection_stage_failed')
+
+    monkeypatch.setattr(runtime.backend, 'collect', fail)
+    session = runtime.analyze_quick('synthetic-demo')
+    assert ledger.calls == 1
+    assert session.report.reason_code == 'collection_stage_failed'
+    assert session.official_check_status == 'unknown'
+
+
 def test_core_input_and_model_are_immutable_and_reports_have_independent_run_ids(bundle, tmp_path):
     original, model = bundle.model_dump_json(), MODEL.read_bytes()
     runtime = service(bundle, reports_dir=tmp_path)
@@ -134,7 +148,9 @@ def test_known_status_precedes_collection_and_model_load(bundle, scheduled):
         NoCollection([bundle]), model_path=Path('nonexistent.json'), clock=lambda: NOW,
         official_status_provider=Ledger(official_context(bundle, scheduled=scheduled)),
     )
-    report = runtime.analyze_repository('synthetic-demo', mode_requested='ENHANCED')
+    session = runtime.analyze_quick('synthetic-demo', mode_requested='ENHANCED')
+    assert session.official_check_status == 'verified_notice'
+    report = session.report
     assert report.result_status == ('scheduled_cessation' if scheduled else 'already_abandoned')
     assert report.mode_used is None and report.enhanced_status == 'not_run'
     assert 'prediction' not in report.model_dump() and 'probability' not in report.model_dump()
@@ -166,8 +182,9 @@ def test_stored_core_official_status_short_circuits_the_model(bundle):
     context = official_context(bundle)
     bundle.core.official_status = context.statuses[0]
     bundle.core.official_evidence = context.evidence
-    report = ApplicationOrchestrator(StoredAnalysisBackend([bundle]), clock=lambda: NOW).analyze_repository('synthetic-demo')
-    assert report.result_status == 'already_abandoned'
+    session = ApplicationOrchestrator(StoredAnalysisBackend([bundle]), clock=lambda: NOW).analyze_quick('synthetic-demo')
+    assert session.report.result_status == 'already_abandoned'
+    assert session.official_check_status == 'verified_notice'
 
 
 def test_verified_github_reverse_mapping_and_monorepo_selection(bundle):

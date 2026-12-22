@@ -146,6 +146,7 @@ class PackageContext(ContractModel):
     package_id: PackageId
     source: SourceProvenance
     description: str | None = Field(default=None, max_length=2000)
+    summary: str | None = Field(default=None, max_length=280)
     description_truncated: bool = False
     description_field: Literal['info.description', 'info.summary'] = 'info.description'
     version: str | None = Field(default=None, max_length=128)
@@ -161,6 +162,7 @@ class AnalysisSession:
     package: PackageContext | None = None
     collection_duration_ms: int = 0
     research_evidence: tuple[ResearchEvidence, ...] = ()
+    official_check_status: Literal['unknown', 'not_configured', 'no_matching_notice', 'verified_notice', 'failed'] = 'unknown'
 
     @property
     def analysis_run_id(self) -> str:

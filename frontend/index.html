@@ -4,315 +4,204 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>RepoSeer · Repository Intelligence</title>
+  <title>RepoSeer · Package Intelligence</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=research-models">
-  <script type="module" src="app.js?v=research-models"></script>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css?v=final-research-models">
+  <script type="module" src="app.js?v=final-research-models"></script>
 </head>
 <body>
-  <div class="ambient-bg" aria-hidden="true">
-    <div class="ambient-grid"></div>
-    <div class="ambient-orb orb-1"></div>
-    <div class="ambient-orb orb-2"></div>
-    <div class="ambient-particles" id="ambient-particles"></div>
-    <div class="cursor-glow" id="cursor-glow"></div>
-  </div>
-
-  <aside class="sidebar">
-    <a class="brand" href="./">
-      <span class="brand-mark" aria-hidden="true">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <polygon points="12 2 22 8.5 22 15.5 12 22 2 15.5 2 8.5 12 2"/>
-          <circle cx="12" cy="12" r="3"/>
-          <line x1="12" y1="2" x2="12" y2="9"/>
-          <line x1="12" y1="15" x2="12" y2="22"/>
-        </svg>
-      </span>
-      <span class="brand-text">RepoSeer</span>
-      <span class="beta">LAB</span>
+  <a class="skip-link" href="#workspace">Skip to content</a>
+  <header class="topbar">
+    <button type="button" id="navigation-toggle" class="icon-button navigation-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="Open analysis history">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+    </button>
+    <a class="brand" href="#workspace" data-explore>
+      <span class="brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z M4 7.5l8 4.5 8-4.5 M12 12v9 M8 5.25l8 4.5"/></svg></span>
+      RepoSeer
     </a>
-
-    <div class="nav-group">
-      <div class="nav-label">WORKSPACE</div>
-      <a class="nav active" href="#workspace" id="nav-workspace">
-        <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-        <span>Repository analysis</span>
+    <span class="topbar-label">Package Intelligence</span>
+    <div class="header-actions">
+      <span class="connection" id="connection" role="status" title="Connected status applies to the RepoSeer backend. External sources are checked during analysis.">Connecting to server…</span>
+      <button type="button" id="reconnect-api" class="secondary" hidden>Reconnect</button>
+      <label class="theme-control" title="Toggle dark mode">
+        <input type="checkbox" id="theme-toggle" aria-label="Dark mode">
+        <svg class="sun-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
+        <svg class="moon-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 14a9 9 0 0 1-10.8-10.8A9 9 0 1 0 20.8 14Z"/></svg>
+      </label>
+    </div>
+  </header>
+  <div class="application">
+    <aside class="sidebar" id="sidebar" aria-label="Workspace navigation">
+      <a class="nav" href="#workspace" data-explore>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg>
+        Explore packages
       </a>
-      <a class="nav" href="#report" id="sidebar-report-link">
-        <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
-        <span>Analysis report</span>
-        <span class="nav-pill" id="nav-report-status" hidden>Live</span>
-      </a>
-      <button class="nav nav-button" type="button" id="sidebar-json-btn" disabled>
-        <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-        <span>Raw JSON inspector</span>
-      </button>
-    </div>
+      <section id="history-section" class="history-section" aria-labelledby="history-heading">
+        <h2 id="history-heading">Recent analyses <span id="history-count" hidden>0</span></h2>
+        <p class="muted" id="history-empty">Reports from this session will appear here.</p>
+        <div class="history-list" id="history-list"></div>
+      </section>
+    </aside>
 
-    <div class="nav-group history-group" id="history-section" hidden>
-      <div class="nav-label-row">
-        <span class="nav-label">SESSION HISTORY</span>
-        <span class="history-count" id="history-count">0</span>
-      </div>
-      <div class="history-list" id="history-list"></div>
-    </div>
-
-    <div class="sidebar-bottom">
-      <div class="sidebar-note">
-        <div class="note-header">
-          <span class="status-dot"></span>
-          <span>Evidence before inference</span>
+    <main id="workspace" class="workspace">
+      <section class="discover" id="discover" aria-labelledby="analyze-heading">
+        <div class="discover-copy">
+          <h1 id="analyze-heading">Know your<br>dependencies.</h1>
+          <p>Explore Python packages, understand their release activity, and see the evidence behind their maintenance outlook.</p>
         </div>
-        <p>Understand maintenance risk.<br>Keep uncertainty visible.</p>
-      </div>
-      <div class="sidebar-foot">
-        <span>REPOSITORY INTELLIGENCE</span>
-        <small>Research demo · v0.1</small>
-      </div>
-    </div>
-  </aside>
+        <svg class="discover-art" viewBox="0 0 340 225" fill="none" aria-hidden="true">
+          <defs><pattern id="grid" width="18" height="18" patternUnits="userSpaceOnUse"><path d="M18 0H0v18" class="art-grid"/></pattern></defs>
+          <rect x="20" y="12" width="306" height="200" rx="16" fill="url(#grid)" class="art-border"/>
+          <path d="M84 70h31l20 21m-51 66h31l20-22m147-23h-55" class="art-connector"/>
+          <rect x="40" y="49" width="46" height="42" rx="9" class="art-tile"/>
+          <path d="M53 78v-8m9 8V61m9 17V66" class="art-stroke"/>
+          <rect x="40" y="135" width="46" height="42" rx="9" class="art-tile"/>
+          <path d="M55 148h16m-16 7h12m-12 7h16" class="art-stroke"/>
+          <rect x="137" y="72" width="90" height="82" rx="14" class="art-main"/>
+          <path d="m182 87 23 13v26l-23 13-23-13v-26l23-13Zm-23 13 23 13 23-13m-23 13v26m-12-45 23 13" class="art-stroke"/>
+          <rect x="268" y="91" width="43" height="42" rx="9" class="art-tile"/>
+          <circle cx="287" cy="110" r="8" class="art-stroke"/><path d="m293 116 6 6" class="art-stroke"/>
+        </svg>
+      </section>
 
-  <main id="workspace">
-    <header class="topbar">
-      <div class="topbar-breadcrumb">
-        <span>Workspace</span>
-        <svg class="crumb-sep" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>
-        <span class="current" id="breadcrumb-current">Repository analysis</span>
-      </div>
-      <div class="topbar-actions">
-        <span class="connection" id="connection" role="status">Connecting to API…</span>
-        <label class="theme-switch" title="Switch between Light and Dark mode">
-          <input type="checkbox" id="theme-toggle" aria-label="Toggle dark mode">
-          <span class="theme-switch-track">
-            <span class="theme-switch-icon sun" aria-hidden="true">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4.5"/><line x1="12" y1="2" x2="12" y2="4"/><line x1="12" y1="20" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="6.34" y2="6.34"/><line x1="17.66" y1="17.66" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="4" y2="12"/><line x1="20" y1="12" x2="22" y2="12"/><line x1="4.93" y1="19.07" x2="6.34" y2="17.66"/><line x1="17.66" y1="6.34" x2="19.07" y2="4.93"/></svg>
-            </span>
-            <span class="theme-switch-icon moon" aria-hidden="true">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-            </span>
-            <span class="theme-switch-thumb" aria-hidden="true"></span>
-          </span>
-        </label>
-      </div>
-    </header>
-
-    <div class="page">
-      <section class="panel spotlight-card analysis-form" aria-labelledby="analyze-heading">
-        <div class="section-heading">
-          <div>
-            <h1 id="analyze-heading">Analyze a Python package</h1>
-            <p class="muted">Inspect package activity, available evidence, and maintenance outlook.</p>
-          </div>
-          <div class="keyboard-tip" aria-hidden="true">Press <kbd>/</kbd> to focus</div>
-        </div>
-
+      <section class="search-panel panel" aria-label="Analyze a package">
         <form id="analysis-form">
           <div class="input-line">
             <div class="search-field">
-              <svg class="search-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
-              </svg>
-              <input id="identifier" name="identifier" placeholder="Enter a PyPI package or GitHub repository URL" required aria-label="Package name or GitHub URL" aria-describedby="mapping-hint" autocomplete="off" spellcheck="false">
-              <button type="button" id="clear-identifier" class="input-clear-btn" aria-label="Clear input" title="Clear">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-              </button>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg>
+              <input id="identifier" name="identifier" placeholder="Enter a package name or GitHub URL" required aria-label="Package name or GitHub URL" aria-describedby="mapping-hint" autocomplete="off" spellcheck="false">
+              <button type="button" id="clear-identifier" class="icon-button clear-identifier" aria-label="Clear package"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
             </div>
-            <button id="analyze" type="submit" class="primary">
-              <svg class="btn-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-              <span class="btn-text">Analyze</span>
-            </button>
+            <button id="analyze" type="submit" class="primary"><span class="btn-text">Analyze</span><span aria-hidden="true">↗</span></button>
           </div>
-
-          <p id="mapping-hint" class="muted" hidden>GitHub analysis requires a verified mapping to a PyPI package. Enter the package name in Advanced options.</p>
-          <details id="advanced-options" class="workspace-disclosure">
-            <summary>Advanced options</summary>
-            <div class="options">
-              <label>
-                <span class="label-text">Analysis mode</span>
-                <select id="mode">
-                  <option value="CORE">Standard (CORE)</option>
-                  <option value="ENHANCED">Experimental (ENHANCED)</option>
-                </select>
-              </label>
-              <label>
-                <span class="label-text">Purpose</span>
-                <select id="purpose">
-                  <option value="retrospective_analysis">Retrospective analysis</option>
-                  <option value="current_inference" selected>Current inference</option>
-                </select>
-              </label>
-              <label>
-                <span class="label-text">Cutoff (UTC, optional)</span>
-                <input type="datetime-local" id="cutoff" step="1">
-              </label>
-              <label>
-                <span class="label-text">PyPI mapping (optional)</span>
-                <input id="package" placeholder="Select package for GitHub URL">
-              </label>
+          <label class="mapping-field" id="mapping-field" hidden>
+            <span id="mapping-hint">Enter the PyPI package associated with this repository.</span>
+            <input id="package" placeholder="PyPI package name" autocomplete="off">
+          </label>
+          <div class="search-options">
+            <div id="example-packages" class="example-packages">
+              <span>Try a package</span>
+              <button type="button" class="preset-chip" data-fill="flask">flask</button>
+              <button type="button" class="preset-chip" data-fill="requests">requests</button>
+              <button type="button" class="preset-chip" data-fill="numpy">numpy</button>
+              <button type="button" class="preset-chip" data-fill="zope-container">zope-container</button>
             </div>
-
-            <div class="form-footer">
-              <div class="checks">
-                <label class="switch-control">
-                  <input type="checkbox" id="impact">
-                  <span class="switch-track"><span class="switch-thumb"></span></span>
-                  <span class="switch-label">Dependency impact</span>
-                </label>
+            <details id="advanced-options" class="workspace-disclosure settings">
+              <summary>Analysis settings</summary>
+              <div class="options">
+                <label>Analysis type<select id="purpose" aria-describedby="purpose-help"><option value="current_inference" selected>Current analysis</option><option value="retrospective_analysis">Historical analysis</option></select><small class="muted" id="purpose-help">Analyze using the latest available observations.</small></label>
+                <label>Analysis date (cutoff, UTC)<input type="datetime-local" id="cutoff" step="1" aria-describedby="cutoff-help"><small class="muted" id="cutoff-help">Enter the date and time in UTC. Required for historical analysis.</small></label>
+                <label>Analysis mode<select id="mode" aria-describedby="mode-help"><option value="CORE">Standard analysis</option><option value="ENHANCED">Enhanced analysis</option></select><small id="mode-help" class="muted">Standard analysis uses PyPI and GitHub data. Enhanced analysis requires an additional compatible prediction model.</small></label>
+                <label><span><input type="checkbox" id="impact" aria-describedby="impact-help"> Dependent packages</span><small id="impact-help" class="muted">Shows packages that depend on this library in an available dependency dataset.</small></label>
               </div>
-            </div>
-          </details>
+              <p class="muted" id="restored-settings" hidden></p>
+            </details>
+          </div>
         </form>
       </section>
 
-      <section class="panel dependency-panel" aria-label="Service dependencies">
-        <div id="dependency-status" class="dependency-status" role="status">
-          Checking PyPI, GitHub and specialist provider status.
-        </div>
-        <button type="button" class="secondary" id="refresh-dependencies">Refresh status</button>
-      </section>
-
-      <section class="panel cached-demo" id="cached-demo" aria-label="Cached real package demo" hidden>
+      <section class="server-notice" id="server-notice" aria-labelledby="server-notice-title" hidden>
         <div>
-          <h2>Cached package replay</h2>
-          <p id="cached-demo-context" class="muted"></p>
+          <h2 id="server-notice-title"></h2>
+          <p id="server-notice-text"></p>
         </div>
-        <button id="cached-replay-start" type="button" class="preset-chip"></button>
+        <button type="button" class="primary" id="open-replay" hidden></button>
       </section>
 
       <details class="demo-bar workspace-disclosure" id="demo-bar" hidden>
         <summary>Demo examples</summary>
-        <p class="muted">Synthetic examples for demonstration only.</p>
-        <div class="demo-pills" id="scenario-pills" role="group" aria-label="Synthetic example reports"></div>
+        <p class="muted">Synthetic reports that show each result type: prediction, known status and no score.</p>
+        <div class="example-packages" id="scenario-pills" role="group" aria-label="Synthetic example reports"></div>
       </details>
 
-      <div class="pipeline-bar" id="pipeline-bar" data-state="idle">
-        <div class="pipeline-steps" aria-hidden="true">
-          <span class="pipe-node" data-step="submit"><span class="pipe-dot"></span>Submit</span>
-          <span class="pipe-line"></span>
-          <span class="pipe-node" data-step="queued"><span class="pipe-dot"></span>Queue</span>
-          <span class="pipe-line"></span>
-          <span class="pipe-node" data-step="running"><span class="pipe-dot"></span>Evaluate</span>
-          <span class="pipe-line"></span>
-          <span class="pipe-node" data-step="complete"><span class="pipe-dot"></span>Report</span>
-        </div>
-        <div class="pipeline-meta">
-          <div id="progress" class="progress" role="status" aria-live="polite">
-            Ready. Analyze a package or load a demo.
-          </div>
-          <span id="elapsed-timer" class="elapsed-timer" hidden>0.0s</span>
-        </div>
+      <div class="pipeline-bar" id="pipeline-bar" data-state="idle" hidden>
+        <div class="progress-dot" aria-hidden="true"></div>
+        <div id="progress" class="progress" role="status" aria-live="polite"></div>
+        <button id="quick-reconnect" class="secondary" type="button" hidden>Reconnect to analysis</button>
+        <span id="elapsed-timer" class="elapsed-timer" hidden></span>
       </div>
+      <p id="announcer" class="sr-only" role="status" aria-live="polite"></p>
 
-      <section id="report" aria-label="Analysis report" hidden>
-        <div class="report-heading">
-          <div class="report-title-meta">
-            <div class="eyebrow" id="report-context"></div>
-            <div class="report-pkg-row">
-              <h2 id="report-package"></h2>
-              <span class="pill accent" id="report-scenario-badge" hidden></span>
-            </div>
-            <p id="report-subtitle"></p>
-          </div>
-        </div>
-
-        <div id="synthetic-notice" class="notice" hidden>
-          <svg class="notice-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
-          <span>Synthetic example — for demonstration only</span>
-        </div>
-
-        <p id="replay-notice" class="notice" hidden></p>
-        <section class="panel research-section" id="package-overview" aria-label="Package overview" hidden></section>
-        <div class="summary-grid">
-          <section class="panel spotlight-card outcome" id="outcome"></section>
-          <section class="panel spotlight-card outcome" id="maintenance-status"></section>
-          <section class="panel spotlight-card impact" id="impact-card" hidden></section>
-        </div>
-
-        <section class="panel research-section" id="experimental-model-a" aria-label="Model A research score" hidden></section>
-        <section class="panel research-section" id="research-models" aria-label="Research model comparison" hidden></section>
-        <section class="panel research-section" id="data-quality" aria-label="Data quality"></section>
-        <section class="panel research-section" id="research-section" aria-labelledby="research-heading" hidden>
-          <h3 id="research-heading">AI-assisted Analysis</h3>
-          <p class="muted">Analyze the available evidence without collecting additional data.</p>
-          <div id="research-preview"></div>
-          <div class="research-actions">
-            <button type="button" class="secondary" id="research-start" aria-describedby="research-progress">Run AI-assisted Analysis</button>
-            <button type="button" class="secondary" id="research-new" hidden>Start a new analysis</button>
-            <span id="research-elapsed" hidden></span>
-          </div>
-          <p id="research-progress" class="muted" role="status" aria-live="polite"></p>
-          <div id="research-result"></div>
-        </section>
-        <details class="workspace-disclosure report-disclosure">
-          <summary>Advanced report details</summary>
-          <div class="tabs-container">
-            <div class="tabs" role="tablist" aria-label="Report details">
-              <button role="tab" id="tab-evidence" aria-selected="true" aria-controls="details" data-tab="evidence">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-                <span>Evidence</span>
-                <span id="evidence-count" class="counter-badge">0</span>
-              </button>
-              <button role="tab" id="tab-coverage" aria-selected="false" aria-controls="details" data-tab="coverage" tabindex="-1">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
-                <span>Data coverage</span>
-                <span id="coverage-count" class="counter-badge">0</span>
-              </button>
-              <button role="tab" id="tab-sources" aria-selected="false" aria-controls="details" data-tab="sources" tabindex="-1">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
-                <span>Sources & cutoff</span>
-                <span id="sources-count" class="counter-badge">0</span>
-              </button>
-              <button role="tab" id="tab-model" aria-selected="false" aria-controls="details" data-tab="model" tabindex="-1">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2" ry="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>
-                <span>Model & limitations</span>
-              </button>
-            </div>
-          </div>
-
-          <section id="details" class="panel details" role="tabpanel" aria-labelledby="tab-evidence"></section>
-        </details>
-        <div class="report-actions">
-          <button id="inspect-json" class="secondary action-btn" type="button" title="Inspect formatted JSON">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-            <span>Inspect JSON</span>
-          </button>
-          <button id="copy-json" class="secondary action-btn" type="button" title="Copy report JSON to clipboard">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-            <span>Copy JSON</span>
-          </button>
-          <button id="download" class="secondary action-btn" type="button" title="Download original FinalReport JSON">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            <span>Download JSON</span>
-          </button>
-        </div>
+      <section class="capabilities" id="capabilities" aria-label="What you can explore">
+        <article><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5m0 14h16M8 15v-4m5 4V7m5 8v-5"/></svg><h2>Release activity</h2><p>See observed versions and publishing patterns.</p></article>
+        <article><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v5c0 5 3 8 8 10 5-2 8-5 8-10V6l-8-3Z M9 12l2 2 4-4"/></svg><h2>Maintenance outlook</h2><p>Read verified status and model estimates when available.</p></article>
+        <article><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6V3Zm8 0v5h4M9 12h6m-6 4h6"/></svg><h2>Sources you can inspect</h2><p>Open the original evidence behind a finding.</p></article>
       </section>
 
-      <footer>
-        <div class="footer-brand">RepoSeer <span>Repository Intelligence</span></div>
-        <span class="footer-disclaimer">Maintenance risk and ecosystem impact are separate assessments.</span>
-      </footer>
-    </div>
-  </main>
+      <section id="report" aria-label="Package report" hidden>
+        <header class="report-heading panel">
+          <div class="package-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z M4 7.5l8 4.5 8-4.5 M12 12v9 M8 5.25l8 4.5"/></svg></div>
+          <div class="report-identity">
+            <div class="report-title-row"><h2 id="report-package" tabindex="-1"></h2><span class="pill" id="report-version" hidden></span><span class="pill accent" id="report-scenario-badge" hidden></span></div>
+            <div id="report-description"></div>
+            <p class="muted" id="report-context"></p>
+          </div>
+          <div class="report-links" id="report-links"></div>
+          <p id="report-subtitle" class="report-status"></p>
+        </header>
+        <p id="synthetic-notice" class="notice" hidden>Synthetic example for demonstration.</p>
 
-  <div id="json-drawer-backdrop" class="drawer-backdrop" hidden></div>
-  <aside id="json-drawer" class="json-drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden>
-    <div class="drawer-header">
-      <div>
-        <h3 id="drawer-title">FinalReport JSON Inspector</h3>
-        <span class="muted" id="drawer-subtitle">Original unmodified API payload</span>
-      </div>
-      <div class="drawer-actions">
-        <button type="button" id="drawer-copy" class="secondary action-btn">Copy</button>
-        <button type="button" id="drawer-close" class="icon-close-btn" aria-label="Close JSON inspector">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-        </button>
-      </div>
+        <div class="tabs report-tabs" role="tablist" aria-label="Package report">
+          <button type="button" role="tab" id="tab-overview" aria-selected="true" aria-controls="report-overview">Overview</button>
+          <button type="button" role="tab" id="tab-activity" aria-selected="false" aria-controls="report-activity" tabindex="-1">Activity</button>
+          <button type="button" role="tab" id="tab-maintenance" aria-selected="false" aria-controls="report-maintenance" tabindex="-1">Maintenance</button>
+          <button type="button" role="tab" id="tab-insights" aria-selected="false" aria-controls="report-insights" tabindex="-1">AI Insights</button>
+          <button type="button" role="tab" id="tab-sources" aria-selected="false" aria-controls="report-sources" tabindex="-1">Sources &amp; details</button>
+        </div>
+        <div id="report-overview" class="report-panel" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
+          <section id="package-overview" aria-label="Package overview"></section>
+          <section class="panel" id="impact-card" hidden></section>
+        </div>
+        <div id="report-activity" class="report-panel" role="tabpanel" aria-labelledby="tab-activity" tabindex="0" hidden>
+          <section id="package-activity" aria-label="Package activity"></section>
+        </div>
+        <div id="report-maintenance" class="report-panel" role="tabpanel" aria-labelledby="tab-maintenance" tabindex="0" hidden>
+          <div class="dashboard-grid">
+            <section class="panel" id="outcome"></section>
+            <section class="panel" id="maintenance-status"></section>
+          </div>
+        <section class="panel" id="experimental-model-a" aria-label="Model A research score" hidden></section>
+        <section class="panel" id="research-models" aria-label="Research model comparison" hidden></section>
+          <section class="panel" id="observed-maintenance"></section>
+          <section class="panel" id="observed-indicators"></section>
+          <section class="panel" id="maintenance-insights"></section>
+        </div>
+        <div id="report-insights" class="report-panel" role="tabpanel" aria-labelledby="tab-insights" tabindex="0" hidden>
+          <section class="panel" id="research-section" aria-labelledby="research-heading">
+            <h3 id="research-heading">Explore available evidence with AI</h3>
+            <div id="research-preview"></div>
+            <div class="research-actions">
+              <button type="button" class="primary" id="research-start" aria-describedby="research-progress">Generate insights</button>
+              <button type="button" class="secondary" id="research-new" hidden>Prepare a new package analysis</button>
+              <span id="research-elapsed" hidden></span>
+            </div>
+            <p id="research-progress" class="muted" role="status" aria-live="polite"></p>
+            <div id="research-result"></div>
+          </section>
+        </div>
+        <div id="report-sources" class="report-panel" role="tabpanel" aria-labelledby="tab-sources" tabindex="0" hidden>
+          <section class="panel" id="data-quality" aria-label="Data availability"></section>
+          <div id="details"></div>
+          <details class="workspace-disclosure">
+            <summary>Report JSON</summary>
+            <div class="report-actions">
+              <button id="inspect-json" class="secondary" type="button">Inspect JSON</button>
+              <button id="copy-json" class="secondary" type="button">Copy JSON</button>
+              <button id="download" class="secondary" type="button">Download JSON</button>
+            </div>
+          </details>
+        </div>
+      </section>
+    </main>
+  </div>
+  <dialog id="json-drawer" class="json-drawer" aria-labelledby="drawer-title">
+    <div class="drawer-head">
+      <div><h2 id="drawer-title">Report JSON</h2><p class="muted" id="drawer-subtitle"></p></div>
+      <div class="report-actions"><button type="button" id="drawer-copy" class="secondary">Copy</button><button type="button" id="drawer-close" class="secondary" autofocus>Close</button></div>
     </div>
-    <div class="drawer-body">
-      <pre id="json-viewer" class="json-viewer"></pre>
-    </div>
-  </aside>
+    <pre id="json-viewer" class="json-viewer" tabindex="0"></pre>
+  </dialog>
 </body>
 </html>

@@ -14,15 +14,17 @@ from reposeer.agents import MultiAgentCoordinator
 from reposeer.agents.provider import ResearchDraft, ResearchInsightDraft
 from reposeer.analysis.application import ApplicationOrchestrator
 from reposeer.analysis.application_inputs import AnalysisInputError, AnalyzeRequest
-from reposeer.analysis.collection_backend import CollectionAnalysisBackend
+from reposeer.analysis.collection_backend import CollectionAnalysisBackend, observation_source
 from reposeer.clients.github import GitHubClient
 from reposeer.clients.pypi import PyPIClient
 from reposeer.collection.http.client import HTTPClient
 from reposeer.collectors.external.crawler.safety import URLPolicy
+from reposeer.demo.api import AnalysisJobs, Submission, _repository_visualization
 from reposeer.pipelines.collection import CollectionPipeline
 from reposeer.pipelines.external import ExternalPipeline
 from reposeer.pipelines.external_crawl import ExternalCrawlPipeline
 from reposeer.services.activity_batch_service import ActivityBatchService
+from reposeer.storage.raw.jsonl import JsonlStorage
 
 NOW = datetime(2026, 11, 24, 12, 0, tzinfo=UTC)
 
@@ -131,8 +133,10 @@ def test_smoke_checks_http_release_features_and_unmapped_state(acquisition, scen
 
 def test_live_mapping_is_not_backdated_for_a_historical_cutoff(acquisition):
     backend, _, _, _ = acquisition
-    report = ApplicationOrchestrator(backend, clock=lambda: NOW).analyze_repository(
+    session = ApplicationOrchestrator(backend, clock=lambda: NOW).analyze_quick(
         'synthetic-demo', cutoff_at='2026-10-01T00:00:00.000Z')
+    report = session.report
+    assert _repository_visualization(backend.data_dir, session) is None
     assert report.result_status == 'mapping_history_unverified'
     assert report.reason_code == 'mapping_unavailable_at_cutoff'
     assert report.mapping.available_at > report.cutoff_at
@@ -247,6 +251,126 @@ def test_current_pypi_inventory_supplies_six_release_features_with_raw_lineage(a
     saved = json.loads((paths[0].metadata_dir / 'analysis_bundle.json').read_bytes())
     assert saved['core']['snapshot']['features']['releases_total'] == 2
     assert saved['core']['limitations'] == bundle.core.limitations
+
+
+@pytest.mark.parametrize('partial', [False, True])
+def test_quick_visualization_uses_retained_inventory_and_preserves_report(acquisition, monkeypatch, partial):
+    backend, calls, paths, options = acquisition
+    options['release_inventory'] = {
+        '1.0': [{'upload_time_iso_8601': '2024-01-01T00:00:00Z'},
+                {'upload_time_iso_8601': '2026-11-01T00:00:00Z'}],
+        '2.0': [{'upload_time_iso_8601': '2026-10-01T00:00:00Z'}],
+    }
+    options['activity'] = {
+        'commits': [{'commit': {'committer': {'date': '2026-11-01T00:00:00Z'}, 'message': 'Observed commit'}}],
+        'issues': [{}, {'id': 1001, 'number': 2, 'pull_request': {}}],
+        'pull_requests': [
+            {'merged': True, 'merged_at': '2024-01-03T00:00:00Z', 'closed_at': '2024-01-03T00:00:00Z'},
+            {'id': 2001, 'number': 2, 'state': 'closed', 'merged': False},
+        ],
+        'contributors': [],
+    }
+    if partial:
+        options['release_inventory']['0.1'] = []
+    app = ApplicationOrchestrator(backend, data_dir=backend.data_dir, clock=lambda: NOW)
+    session = app.analyze_quick('synthetic-demo')
+    monkeypatch.setattr(app, 'analyze_quick', lambda *_args, **_options: session)
+    before = session.report.model_dump(mode='json')
+    submission = Submission(source='orchestrator', request=AnalyzeRequest(identifier='synthetic-demo'))
+
+    def publish():
+        jobs = AnalysisJobs(app)
+        try:
+            job = jobs.submit(submission)
+            jobs.quick_executor.shutdown(wait=True)
+        finally:
+            jobs.close()
+        result = jobs.get(job['id'])
+        assert result['status'] == 'complete' and result['report'] == before
+        return result
+
+    job = publish()
+    chart = job['visualization']['release_activity']
+    repository = job['visualization']['repository_activity']
+    assert repository['scope'] == 'repository' and repository['repository_id'] == before['mapping']['repo_id']
+    assert repository['groups']['commits']['count'] == 1
+    assert repository['groups']['issues']['states'] == {'closed': 1}
+    assert repository['groups']['pull_requests']['states'] == {'merged': 1, 'closed': 1}
+    assert repository['groups']['contributors']['count'] == 0
+    assert repository['monthly_commits'][-2:] == [
+        {'month': '2026-10', 'count': None}, {'month': '2026-11', 'count': 1},
+    ]
+    assert repository['recent_activity'][0]['title'] == 'Observed commit'
+    assert job['features'] == session.bundle.core.snapshot.features.model_dump(exclude_none=True)
+    assert chart['dated_versions_observed'] == 2
+    assert chart['versions_listed'] == (3 if partial else 2)
+    assert chart['versions_without_usable_dates'] == int(partial)
+    if partial:
+        assert job['features'] == {}
+        assert before['reason_code'] == 'no_usable_core_features'
+        assert chart['measurement_basis'] == 'observed_inventory'
+        assert chart['coverage_status'] == 'partial' and chart['issues'] == ['version_without_dated_files']
+    else:
+        assert job['features']['releases_total'] == 2
+        assert chart['measurement_basis'] == 'complete_inventory'
+    assert chart['cutoff_at'] == before['cutoff_at'] and chart['observed_at'] == session.package.source.retrieved_at
+    assert len(chart['monthly_counts']) == 12
+    assert chart['monthly_counts'][-2:] == [
+        {'month': '2026-10', 'count': 1, 'partial_month': False},
+        {'month': '2026-11', 'count': None if partial else 0, 'partial_month': True},
+    ]
+    assert chart['recent_releases'] == [
+        {'version': '2.0', 'uploaded_at': '2026-10-01T00:00:00.000Z'},
+        {'version': '1.0', 'uploaded_at': '2024-01-01T00:00:00.000Z'},
+    ]
+    assert chart['cumulative_counts'] == [{'period': '2024', 'count': 1}, {'period': '2026', 'count': 2}]
+
+    manifest_path, = (paths[0].metadata_dir / 'collection_runs').glob('integration_*.json')
+    manifest_bytes = manifest_path.read_bytes()
+    manifest = json.loads(manifest_bytes)
+    target, = manifest['targets']
+    target['activity_group_statuses'] = [
+        item for item in target['activity_group_statuses'] if item['group'] != 'contributors'
+    ]
+    manifest_path.write_text(json.dumps(manifest), encoding='utf-8')
+    assert publish()['visualization']['repository_activity']['groups']['contributors'] == {
+        'count': None, 'collection_status': 'not_collected',
+    }
+    target['repo_id'] = 'github:repository:123'
+    manifest_path.write_text(json.dumps(manifest), encoding='utf-8')
+    assert publish()['visualization'] == {'release_activity': chart}
+    manifest_path.write_bytes(manifest_bytes)
+
+    commits_path = paths[0].raw_dir / 'github/commits.jsonl'
+    initial_raw = commits_path.read_bytes()
+    original, = JsonlStorage().read_contract_records(commits_path)
+    duplicate = original.model_copy(update={'raw_record_id': f'raw:{uuid4()}'})
+    commits_path.write_bytes(initial_raw + (duplicate.model_dump_json() + '\n').encode())
+    session.report.sources.append(observation_source(duplicate))
+    assert _repository_visualization(backend.data_dir, session)['groups']['commits']['count'] == 1
+    session.report.sources.pop()
+    assert publish()['visualization'] == {'release_activity': chart}  # Unbound raw source.
+    commits_path.write_bytes(initial_raw)
+
+    with monkeypatch.context() as patch:
+        def fail(*_args):
+            raise RuntimeError('internal supplement failure')
+        patch.setattr('reposeer.demo.api._repository_visualization', fail)
+        assert publish()['visualization'] == {'release_activity': chart}
+
+    path = paths[0].metadata_dir / 'release_census.json'
+    census = json.loads(path.read_bytes())
+    path.write_text(json.dumps({**census, 'cutoff_at': '2025-12-01T00:00:00.000Z'}), encoding='utf-8')
+    assert 'release_activity' not in publish()['visualization']
+    path.write_text(json.dumps({**census, 'observed_at': '2026-12-01T00:00:00.000Z'}), encoding='utf-8')
+    assert 'release_activity' not in publish()['visualization']
+    wrong_source = json.loads(json.dumps(census))
+    wrong_source['releases'][0]['provenance']['source_url'] = 'https://pypi.org/pypi/different-package/json'
+    path.write_text(json.dumps(wrong_source), encoding='utf-8')
+    assert 'release_activity' not in publish()['visualization']
+    path.write_text('{invalid', encoding='utf-8')
+    assert 'release_activity' not in publish()['visualization']
+    assert sum(call.url.host == 'pypi.org' for call in calls) == 1
 
 
 def test_quick_homepage_analysis_keeps_release_features_and_context_without_a_configured_model(acquisition):
@@ -388,9 +512,10 @@ def test_quick_with_unresolved_mapping_uses_exact_pypi_description_for_research(
 
 def test_live_quick_reuses_verified_native_fields_and_keeps_quotes_research_only(acquisition):
     backend, calls, _, options = acquisition
-    start = 'Diagnostic details. ' * 160
+    start = 'This project has a maintainer. ' + 'Diagnostic details. ' * 160
     maintenance = 'Support policy: security fixes only for version 1.'
     migration = 'Can we migrate to pandas for tabular processing?'
+    distinct = 'Can we migrate to pandas for tabular processing on version 2?'
     options['pypi_info'] = {'description': '[![Build](https://example.org/badge)](https://example.org/build)',
                             'summary': 'Processes large offline data tables.'}
     options['activity'] = {
@@ -398,7 +523,10 @@ def test_live_quick_reuses_verified_native_fields_and_keeps_quotes_research_only
             {'id': 1000, 'number': 1, 'body': start + maintenance, 'html_url': 'https://github.com/synthetic/demo/issues/1'},
             {'id': 1001, 'number': 2, 'body': migration, 'html_url': 'https://github.com/synthetic/demo/issues/2'},
             {'id': 1002, 'number': 3, 'body': 'This maintainer has resigned.', 'html_url': 'https://github.com/other/repo/issues/3'},
-            {'id': 1003, 'number': 4, 'body': migration, 'html_url': 'https://github.com/synthetic/demo/issues/4'},
+            {'id': 1003, 'number': 4, 'body': f'## {migration}', 'html_url': 'https://github.com/synthetic/demo/issues/4'},
+            {'id': 1005, 'number': 6, 'body': distinct, 'html_url': 'https://github.com/synthetic/demo/issues/6'},
+            {'id': 1006, 'number': 7, 'body': 'The serializer replaces a tag instead of raising an error.',
+             'html_url': 'https://github.com/synthetic/demo/issues/7'},
             {'id': 1004, 'number': 5, 'body': 'The project is unmaintained.',
              'html_url': 'https://github.com/synthetic/demo/issues/../../../other/repo/issues/5'},
         ],
@@ -436,7 +564,15 @@ def test_live_quick_reuses_verified_native_fields_and_keeps_quotes_research_only
     assert all(row['should_run'] and row['selected_source_count'] <= 3 and row['selected_text_chars'] <= 6000
                for row in result['routing'])
     assert all(len(item.text_excerpt) <= 2000 for child in received for item in child.candidates)
-    assert sum(item.text_excerpt == migration for child in received for item in child.candidates) == 1
+    passages = [item.text_excerpt for child in received for item in child.candidates]
+    assert sum(migration in text for text in passages) == 1 and distinct in passages
+    assert any('Discussed compatibility with version 2.' in text for text in passages)
+    assert not any('serializer replaces a tag' in text for text in passages)
+    _, _, _, preview = runtime.prepare_research(session)
+    assert result['routing'] == [row.model_dump(mode='json') for row in preview.routing]
+    assert {child.agent_kind: {item.source_ref for item in child.candidates} for child in received} == {
+        row.agent_kind: set(row.selected_source_refs) for row in preview.routing
+    }
     assert all('other/repo' not in str(row) for row in result['sources'])
     receipt = next(row for row in result['grounding'] if row['supporting_quote'] == maintenance)
     locator = next(row for row in result['sources'] if row['source_id'] == receipt['source_ref'])

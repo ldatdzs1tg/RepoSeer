@@ -815,11 +815,14 @@ Specialist panels show grounded findings, data gaps and proposed investigations.
 The workflow uses one package at a time and needs no local dataset.
 
 The [offline demo](frontend/README.md) uses a synthetic bundle, model and replay.
-Run `uv run --frozen reposeer demo-api --live --agent-live` with operator provider
+Run `uv run --frozen --extra functional reposeer demo-api --live --agent-live` with operator provider
 configuration for live collection and optional AI. Add `--model` only for an
 approved compatible artifact. A release-inactivity artifact targets lack of PyPI
 releases. Model A targets confirmed maintenance cessation. These outputs require
 separate inference policies and release approval.
+
+The [frozen release-inactivity model](models/release-inactivity-broad-v1/)
+includes the XGBoost booster, verified test metrics, and an offline inference example.
 
 The standalone [`frontend/`](frontend/README.md) runs separately from
 `reposeer demo-api`. It communicates only through HTTP, so its layout or framework
