@@ -16,12 +16,6 @@ Each analysis returns exactly one result type:
 
 **AI Insights (optional).** Three specialist LLM agents (maintenance and lifecycle, functional trend and adoption, alternatives and migration) read the collected sources. Every finding must carry a verbatim quote that is checked against those sources. Insights are report-only: they never change the score.
 
-## Current status
-
-- **No released Model A.** Labeled data and trained models live in the git-ignored `data/d09` folder. A live analysis without `--model` returns No score `model_not_configured`.
-- **Training does not release.** `scripts/train_model_a.py` writes artifacts with `release_eligible=false`, so the app reports `model_release_gates_not_met` for them.
-- **Synthetic demo.** `examples/application/` contains a synthetic bundle and model that exercise the full prediction path. Their numbers are not real predictions.
-- **Supplementary model.** [`models/release-inactivity-broad-v1/`](models/release-inactivity-broad-v1/) is an XGBoost model for a *different* target: no new PyPI release in the next 12 months. On 406 verified held-out cases it reached ROC-AUC 0.8056 and average precision 0.7918. It is marked `"deployed": false` and the app does not load it from this folder.
 
 ## Quick start
 
