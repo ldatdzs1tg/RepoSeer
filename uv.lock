@@ -2041,6 +2041,7 @@ source = { editable = "." }
 dependencies = [
     { name = "duckdb" },
     { name = "httpx" },
+    { name = "numpy" },
     { name = "packaging" },
     { name = "polars" },
     { name = "psycopg", extra = ["binary"] },
@@ -2083,6 +2084,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.27.0" },
     { name = "ipykernel", marker = "extra == 'dev'", specifier = ">=6.29.0" },
     { name = "matplotlib", marker = "extra == 'analysis'", specifier = ">=3.8,<4" },
+    { name = "numpy", specifier = ">=1.26" },
     { name = "openai", marker = "extra == 'functional'", specifier = ">=2.0.0" },
     { name = "packaging", specifier = ">=24.0" },
     { name = "polars", specifier = ">=0.20.0" },

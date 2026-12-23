@@ -23,11 +23,9 @@ Each analysis returns exactly one result type:
 
 ```bash
 uv venv --python 3.12
-uv sync --extra dev --extra training --frozen
+uv sync --extra dev --frozen
 cp .env.example .env          # then set GITHUB_TOKEN in .env
 ```
-
-The `training` extra installs NumPy, which the demo server imports.
 
 ### 1. Start the API (terminal 1)
 
@@ -41,6 +39,8 @@ uv run --frozen reposeer demo-api \
   --mock-dir examples/analysis
 ```
 
+In Windows PowerShell, end continued lines with a backtick (`` ` ``) instead of `\`, or put the command on one line.
+
 Or the live demo, which collects current PyPI and GitHub data:
 
 ```bash
@@ -49,10 +49,16 @@ uv run --frozen --extra functional reposeer demo-api --live --agent-live --mock-
 
 Live AI Insights need `REPOSEER_AGENT_PROVIDER`, `REPOSEER_AGENT_MODEL` and either `OPENROUTER_API_KEY` or `OPENAI_API_KEY` in `.env` (see [.env.example](.env.example)). LLM calls are made only when you click **Generate insights**.
 
+**Using your own Model A file.** Add `--model path/to/model-a.json` to the live command. The file must be a `reposeer.model-a.logistic.v1` artifact; the server checks its release gates and calibrated feature range on every analysis and returns No score with a reason (for example `model_release_gates_not_met` or `outside_calibrated_feature_profile`) instead of an untrustworthy probability.
+
+```bash
+uv run --frozen --extra functional reposeer demo-api --live --agent-live --mock-dir examples/analysis --model path/to/model-a.json
+```
+
 ### 2. Start the frontend (terminal 2)
 
 ```bash
-python -m http.server 5173 --bind 127.0.0.1 --directory frontend
+uv run python -m http.server 5173 --bind 127.0.0.1 --directory frontend
 ```
 
 Open <http://localhost:5173>. The frontend calls the API at `http://127.0.0.1:8765` (set in [frontend/config.js](frontend/config.js)).
@@ -61,7 +67,7 @@ Open <http://localhost:5173>. The frontend calls the API at `http://127.0.0.1:87
 
 - **Open cached example** replays a real historical case, `strawberry-django-plus` at cutoff 2022-12-31, including AI Insights, at no API cost.
 - **Demo examples** shows one report for each result type (Prediction, Known status, No score).
-- Or type a PyPI package name and click **Analyze**.
+- Or type a PyPI package name and click **Analyze**. A live analysis usually takes 30–90 seconds.
 
 See [frontend/README.md](frontend/README.md) for every UI feature and option.
 
